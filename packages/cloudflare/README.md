@@ -1,6 +1,6 @@
 # @micrograph/cloudflare
 
-A Cloudflare Worker that resizes images from an R2 bucket when a page asks for them, and caches the results. Part of
+A Cloudflare Worker that resizes images from R2 or S3-compatible buckets when a page asks for them, and caches the results. Part of
 [Micrograph](https://micrograph.dev).
 
 ```sh
@@ -34,6 +34,46 @@ npx wrangler r2 object put my-images/holiday/beach.jpg --file beach.jpg --remote
 
 The components for [React](https://micrograph.dev/docs/react/) and
 [Vue](https://micrograph.dev/docs/vue/) write these addresses for you.
+
+## Amazon S3 and other S3-compatible buckets
+
+You can use Amazon S3, R2's S3 API, or another S3-compatible store such as Backblaze B2, DigitalOcean Spaces or MinIO. Use the same `s3` settings as the [Node.js image server](https://micrograph.dev/docs/server-node/).
+
+```js
+import { resizer } from '@micrograph/cloudflare';
+
+export default resizer({
+  s3: { bucket: 'my-images', region: 'us-east-1', prefix: 'originals/' },
+  signingKeyBinding: 'SIGNING_KEY',
+});
+```
+
+Give the Worker credentials that can read the originals, and a separate key for signing image addresses:
+
+```sh
+npx wrangler secret put AWS_ACCESS_KEY_ID
+npx wrangler secret put AWS_SECRET_ACCESS_KEY
+npx wrangler secret put SIGNING_KEY
+```
+
+For temporary AWS credentials, also set `AWS_SESSION_TOKEN` as a secret. You can set the region as an `AWS_REGION` Worker variable instead of in `s3.region`.
+
+For other providers, set their S3 endpoint and region. For example, to use the R2 S3 API:
+
+```js
+export default resizer({
+  s3: {
+    bucket: 'my-images',
+    region: 'auto',
+    endpoint: 'https://ACCOUNT_ID.r2.cloudflarestorage.com',
+  },
+  signingKeyBinding: 'SIGNING_KEY',
+});
+```
+
+Some stores, such as MinIO, also need `pathStyle: true`. The endpoint must be reachable from Workers. For a bucket in your Cloudflare account, the native R2 binding is simpler and needs no S3 credentials.
+
+Micrograph signs S3 requests automatically. The Worker uses the same image addresses, caching, resize parameters and image URL signing with either source. It needs no `nodejs_compat` flag for reading S3 or R2 and resizing images.
 
 ## Addresses
 
@@ -69,7 +109,13 @@ export default resizer({
 | --- | --- |
 | `widths` | The only sizes to make. Others are rounded up to the next one, and the height of a crop follows |
 | `signingKeyBinding` | Name of the Worker secret that holds the key. Only addresses signed with that key work |
-| `bucket` | Name of the bucket's binding. Default `IMAGES` |
+| `bucket` | Name of the R2 binding. Default `IMAGES` |
+| `s3.bucket` | Name of the S3-compatible bucket, in place of `bucket` |
+| `s3.region` | The bucket's region, `auto` for R2. Default `AWS_REGION` |
+| `s3.endpoint` | The address of storage that isn't Amazon's |
+| `s3.prefix` | Where names start in the bucket, such as `originals/` |
+| `s3.pathStyle` | Puts the bucket's name in the path |
+| `s3.credentials` | Optional `{ accessKeyId, secretAccessKey, sessionToken? }`. Defaults to AWS secrets in the Worker. Prefer secrets |
 | `limiter` | Name of a rate limit's binding. Default `IMAGE_LIMITER`, used if it exists |
 | `path` | Where addresses start. Default `/img` |
 | `host` | Your domain. Addresses on workers.dev then redirect to it |
@@ -95,7 +141,7 @@ export const Images = images.cached;
 
 ### Who can use it
 
-It only reads its own bucket. Anyone who knows an image's name can see it, at any size. To limit the work others can cause:
+It only reads its configured bucket. Anyone who knows an image's name can see it, at any size. To limit the work others can cause:
 
 - Set `widths` to the sizes your pages use. For an image shown at a fixed width, include that width and twice it.
   Give `createImage` or `createMicrograph` the same `widths`, so that browsers are told the size they get.

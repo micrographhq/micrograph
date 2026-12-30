@@ -1,6 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { addAbortSignal } from 'node:stream';
+import { openS3 } from '@micrograph/core/internal/s3';
 
 const DEADLINE = 15_000; // for an answer from the bucket, and again for the image itself
 const MISSING = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG', 'EINVAL']);
@@ -42,29 +43,18 @@ export async function folder(root) {
 }
 
 /** Images in an S3 bucket, or in another store that speaks S3, such as R2. */
-export async function bucket({ bucket: Bucket, region, endpoint, prefix = '', pathStyle = false, credentials }) {
-  if (!Bucket) throw new TypeError('s3 needs a bucket');
-  if (prefix && !prefix.endsWith('/')) prefix += '/';
+export async function bucket(options) {
+  const { bucket: Bucket, endpoint } = options;
   const { S3Client, GetObjectCommand } = await import('@aws-sdk/client-s3'); // only for those who use it
-  const client = new S3Client({
-    region, endpoint, credentials, forcePathStyle: pathStyle, maxAttempts: 2,
-    responseChecksumValidation: 'WHEN_REQUIRED', // other stores don't all have checksums
+  const { client, prefix, get } = openS3(S3Client, GetObjectCommand, options, {
     requestHandler: { connectionTimeout: 5000, httpAgent: { maxSockets: 256 }, httpsAgent: { maxSockets: 256 } },
   });
-  region = await client.config.region(); // throws now, not on the first request, when there is none
+  const region = await client.config.region(); // throws now, not on the first request, when there is none
   return {
     id: ['s3', endpoint, region, Bucket, prefix],
     async find(name, known) {
-      let object;
-      try {
-        object = await client.send(new GetObjectCommand({ Bucket, Key: prefix + name, IfNoneMatch: known }),
-          { abortSignal: AbortSignal.timeout(DEADLINE) });
-      } catch (error) {
-        const status = error.$metadata?.httpStatusCode;
-        if (known && status === 304) return { unchanged: true };
-        if (status === 404 && error.name !== 'NoSuchBucket') return null;
-        throw error;
-      }
+      const object = await get(name, known);
+      if (!object || object.unchanged) return object;
       const { Body: body, ETag: tag, ContentLength: size } = object;
       body.on('error', () => {}); // `read` reports it, and after `close` nobody needs to know
       const close = () => body.destroy();

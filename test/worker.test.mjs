@@ -34,7 +34,7 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
   assert.equal(moved.headers.get('location'), 'https://example.test/docs');
   const core = await worker.fetch(new Request('https://example.test/docs/core/#options'), {});
   assert.equal(core.headers.get('location'), 'https://example.test/docs/responsive/');
-  for (const [from, to] of [['heic', 'heic-raw'], ['rust', 'other-languages'], ['go', 'other-languages']]) {
+  for (const [from, to] of [['heic', 'heic-raw'], ['rust', 'cli'], ['go', 'cli'], ['other-languages', 'cli']]) {
     for (const suffix of ['', '/', '.md']) {
       const response = await worker.fetch(new Request('https://example.test/docs/' + from + suffix), {});
       assert.equal(response.status, 301);
@@ -63,9 +63,8 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
   for (const [file, expected] of [
     ['worker/public/docs/index.html', /<meta name="description"/],
     ['worker/public/docs/index.html', /application\/ld\+json/],
+    ['worker/public/docs/index.html', /href="\/docs\/uploads\/">\s*Processing uploads/],
     ['worker/public/docs/index.html', /type="text\/markdown" href="\/docs\/install\.md"/],
-    ['worker/public/docs/other-languages/index.html', /Wasmtime/],
-    ['worker/public/docs/other-languages.md', /wazero/],
     ['worker/public/docs/react/index.html', /@micrograph\/react/],
     ['worker/public/docs/vue/index.html', /@micrograph\/vue/],
     ['worker/public/docs/vite/index.html', /@micrograph\/vite/],
@@ -83,7 +82,11 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
     ['worker/public/compare/index.html', /<polyline class="native" points="0,/],
     ['worker/public/quality/index.html', /<meta name="robots" content="noindex, nofollow">/],
     ['worker/public/llms.txt', /# Micrograph/],
+    ['worker/public/llms.txt', /https:\/\/github\.com\/micrographhq\/micrograph/],
+    ['worker/public/docs/index.html', /href="https:\/\/github\.com\/micrographhq\/micrograph"/],
     ['worker/public/llms-full.txt', /@micrograph\/vite/],
+    ['worker/public/llms.txt', /\/docs\/uploads/],
+    ['worker/public/llms-full.txt', /# Processing uploads/],
     ['worker/public/docs.md', /npm install @micrograph\/core/],
     ['worker/public/docs/vue.md', /import \{ Image \} from '@micrograph\/vue'/],
     ['worker/public/sitemap-index.xml', /sitemap-0\.xml/],

@@ -1,5 +1,5 @@
 import { readBody } from './body.mjs';
-import { acceptsWebp, checkWidths, readOptions, variantKey } from '@micrograph/core/internal/address';
+import { acceptsWebp, checkWidths, readOptions, validImageName, variantKey } from '@micrograph/core/internal/address';
 
 const MAX_BYTES = 25 * 1024 * 1024;
 const YEAR = 365 * 24 * 60 * 60;
@@ -7,24 +7,33 @@ const ORIGINAL = 'x-original-name'; // asks `cached` for an original, and never 
 const RESIZE_HEADERS = ['server-timing', 'x-original-cache', 'x-engine', 'x-wasm-mb']; // about one resize, so left out of cached results
 
 /**
- * GET /img/<name>?width=800&format=webp: an image from an R2 bucket, resized, for use as an <img> src.
+ * GET /img/<name>?width=800&format=webp: an image from an R2 or S3 bucket, resized, for use as an <img> src.
  * It needs no key, because it can only read that bucket. A replaced image can take `maxAge` seconds to show, unless its
  * addresses get a new version, as in &v=2. With `signingKeyBinding`, only addresses signed with it work.
  * Originals are cached too, so another size of the same image skips the bucket.
  * `cached` does the resizing. Export it from the Worker with caching on and name that export in `entrypoint`, and
  * Cloudflare's locations then share results, and simultaneous requests for a new one wait for a single resize.
  */
-export function createImages(resize, options = {}) {
+export function createImages(resize, options = {}, source) {
   // Left alone, these would let unsigned addresses work.
   for (const name of ['secret', 'signingKey']) {
     if (name in options) throw new TypeError(`${name} is not a setting here: use signingKeyBinding, the name of the Worker secret that holds the key`);
   }
   const {
-    bucket = 'IMAGES', limiter = 'IMAGE_LIMITER', path = '/img', host, maxAge = 24 * 60 * 60, widths: askedWidths, signingKeyBinding, entrypoint,
+    bucket = 'IMAGES', s3, limiter = 'IMAGE_LIMITER', path = '/img', host, maxAge = 24 * 60 * 60, widths: askedWidths, signingKeyBinding, entrypoint,
   } = options;
   if (signingKeyBinding !== undefined && !(typeof signingKeyBinding === 'string' && signingKeyBinding)) {
     throw new TypeError('signingKeyBinding must be the name of a Worker secret');
   }
+  if (!Number.isSafeInteger(maxAge) || maxAge < 0) throw new RangeError('maxAge must be a whole number of seconds from 0');
+  if (s3 !== undefined && options.bucket !== undefined) throw new TypeError('resizer needs either bucket or s3');
+  if (s3 !== undefined && !source) throw new TypeError('s3 needs a storage source');
+  // The demo imports this file directly for R2 and does not need the S3 SDK.
+  source ??= {
+    check: env => env[bucket] ? undefined : `No R2 bucket is bound as ${bucket}`,
+    key: () => '',
+    get: (name, env) => env[bucket].get(name),
+  };
   const widths = checkWidths(askedWidths);
   const base = path.replace(/\/+$/, '') + '/';
   return { fetch, cached: { fetch: produce } };
@@ -32,20 +41,24 @@ export function createImages(resize, options = {}) {
   async function fetch(request, env, ctx) {
     const asked = await read(request, env);
     if (asked instanceof Response) return asked;
-    const shared = entrypoint && ctx.exports?.[entrypoint];
+    const shared = maxAge && entrypoint && ctx.exports?.[entrypoint];
     let response, hit;
     if (shared) {
       response = await shared.fetch(sharedRequest(request), { cf: { cacheKey: asked.key } });
       hit = response.headers.get('cf-cache-status') === 'HIT';
     } else {
-      response = await caches.default.match(asked.key);
+      response = maxAge ? await caches.default.match(asked.key) : undefined;
       hit = !!response;
       if (!hit) {
         response = await make(asked, request, env, ctx);
-        if (response.ok) ctx.waitUntil(caches.default.put(asked.key, response.clone()));
+        if (maxAge && response.ok) ctx.waitUntil(caches.default.put(asked.key, response.clone()));
       }
     }
-    if (!response.ok) return response;
+    if (!response.ok) {
+      response = new Response(response.body, response);
+      response.headers.set('cache-control', 'no-store');
+      return response;
+    }
     response = new Response(request.method === 'HEAD' ? null : response.body, response);
     // Added after caching, where each format already has its own key.
     response.headers.set('x-result-cache', hit ? 'HIT' : 'MISS');
@@ -56,7 +69,7 @@ export function createImages(resize, options = {}) {
   }
 
   async function produce(request, env, ctx) {
-    if (request.headers.has(ORIGINAL)) return fromBucket(decodeURIComponent(request.headers.get(ORIGINAL)), env);
+    if (request.headers.has(ORIGINAL)) return fromStorage(decodeURIComponent(request.headers.get(ORIGINAL)), env);
     const asked = await read(request, env);
     const response = asked instanceof Response ? asked : await make(asked, request, env, ctx);
     if (!response.ok) response.headers.set('cache-control', 'no-store');
@@ -68,7 +81,8 @@ export function createImages(resize, options = {}) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith(base)) return new Response('Not found', { status: 404 });
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Use GET', { status: 405 });
-    if (!env[bucket]) return new Response(`No R2 bucket is bound as ${bucket}`, { status: 500 });
+    const problem = source.check(env);
+    if (problem) return new Response(problem, { status: 500 });
     // Without its value every address would work, so a missing secret stops them all.
     // It doesn't repeat the name, in case that is the key itself.
     if (signingKeyBinding && !env[signingKeyBinding]) return new Response('No Worker secret has the name in signingKeyBinding', { status: 500 });
@@ -84,6 +98,7 @@ export function createImages(resize, options = {}) {
     } catch {
       return new Response('Bad image name', { status: 400 });
     }
+    if (s3 && !validImageName(name)) return new Response('No such image', { status: 404 });
     const options = readOptions(url.searchParams, { widths, auto: true });
     if (!options) return new Response('Bad size, dpr, quality, format, fit or position', { status: 400 });
     const version = url.searchParams.get('v') ?? '';
@@ -94,45 +109,63 @@ export function createImages(resize, options = {}) {
     // Built from what the options mean, so extra parameters or another order can't force a new resize.
     const variant = variantKey(options);
     if (version) variant.set('v', version);
+    const origin = source.key(env);
+    if (origin) variant.set('storage', origin);
     const address = `${url.origin}${base}${encodeURIComponent(name)}`;
     // An original is kept under its version, so that a new version reads the new image.
-    const originalKey = `${address}?original${version && '&v=' + encodeURIComponent(version)}`;
+    const originalKey = `${address}?original${version && '&v=' + encodeURIComponent(version)}${origin && '&storage=' + encodeURIComponent(origin)}`;
     return { name, options, version, negotiated, key: `${address}?${variant}`, originalKey };
   }
 
   // The original's bytes and when they left the bucket, or a response that says why there are none.
   async function load({ name, originalKey }, env, ctx, again) {
-    const shared = entrypoint && ctx.exports?.[entrypoint];
+    const shared = maxAge && entrypoint && ctx.exports?.[entrypoint];
     let response, hit;
     if (again) {
-      response = await fromBucket(name, env);
+      response = await fromStorage(name, env);
     } else if (shared) {
       response = await shared.fetch(new Request(originalKey, { headers: { [ORIGINAL]: encodeURIComponent(name) } }), { cf: { cacheKey: originalKey } });
       hit = response.headers.get('cf-cache-status') === 'HIT';
     } else {
-      response = await caches.default.match(originalKey);
+      response = maxAge ? await caches.default.match(originalKey) : undefined;
       hit = !!response;
-      response ??= await fromBucket(name, env);
+      response ??= await fromStorage(name, env);
     }
     if (!response.ok) return new Response(response.body, { status: response.status });
     const { headers } = response;
-    const input = await readBody(response.body, MAX_BYTES, Number(headers.get('x-size')));
+    const expected = headers.has('x-size') ? Number(headers.get('x-size')) : undefined;
+    let input;
+    try {
+      input = await readBody(response.body, MAX_BYTES, expected);
+    } catch (error) {
+      if (!s3) throw error;
+      return new Response('The image could not be read from storage', { status: 502 });
+    }
     if (input === null) return new Response('Too large', { status: 413 });
-    if (!shared && !hit && !again) ctx.waitUntil(caches.default.put(originalKey, new Response(input, { headers })));
+    if (expected !== undefined && input.length !== expected) return new Response('The image could not be read from storage', { status: 502 });
+    if (maxAge && !shared && !hit && !again) ctx.waitUntil(caches.default.put(originalKey, new Response(input, { headers })));
     return { input, hit, readAt: Number(headers.get('x-read-at')) };
   }
 
-  async function fromBucket(name, env) {
+  async function fromStorage(name, env) {
     const refuse = (text, status) => new Response(text, { status, headers: { 'cache-control': 'no-store' } });
-    const stored = name && await env[bucket].get(name);
+    let stored;
+    try {
+      const problem = source.check(env);
+      if (problem) return refuse(problem, 500);
+      stored = name && await source.get(name, env);
+    } catch (error) {
+      if (!s3) throw error;
+      return refuse('The image could not be read from storage', 502);
+    }
     if (!stored) return refuse('No such image', 404);
     if (stored.size > MAX_BYTES) {
       await stored.body.cancel();
       return refuse('Too large', 413);
     }
-    return new Response(stored.body, {
-      headers: { 'cache-control': `public, max-age=${maxAge}`, 'x-size': String(stored.size), 'x-read-at': String(Date.now()) },
-    });
+    const headers = { 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-store', 'x-read-at': String(Date.now()) };
+    if (stored.size !== undefined) headers['x-size'] = String(stored.size);
+    return new Response(stored.body, { headers });
   }
 
   async function make(asked, request, env, ctx) {
@@ -164,7 +197,7 @@ export function createImages(resize, options = {}) {
         'x-input-bytes': String(input.length),
         'content-type': `image/${options.format}`,
         // A new version has a new address, so this one never changes.
-        'cache-control': asked.version && maxAge ? `public, max-age=${YEAR}, immutable` : `public, max-age=${fresh}`,
+        'cache-control': !maxAge ? 'no-store' : asked.version ? `public, max-age=${YEAR}, immutable` : `public, max-age=${fresh}`,
         'access-control-allow-origin': '*', // lets other sites draw it on a canvas
         'server-timing': 'image;dur=' + loadMs,
         'x-original-cache': hit ? 'HIT' : 'MISS',

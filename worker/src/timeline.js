@@ -53,5 +53,5 @@ export const timeline = `<div class="timeline" data-long="${long}">
 
 export const longRows = {
   whole: runs.map((run) => [NAMES[run.name], run.seconds, run.peak, run.jemalloc]),
-  slow: runs.map((run) => [NAMES[run.name], Math.round(run.p99), Math.round(run.slowest)]),
+  slow: runs.map((run) => [NAMES[run.name], Math.round(run.images / run.seconds), Math.round(run.slowest)]),
 };

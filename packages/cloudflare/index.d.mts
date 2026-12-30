@@ -1,6 +1,7 @@
-export interface ResizerOptions {
-  /** Name of the R2 bucket binding. Default 'IMAGES'. */
-  bucket?: string;
+import type { S3Options } from '@micrograph/core/internal/s3';
+export type { S3Options } from '@micrograph/core/internal/s3';
+
+export type ResizerOptions = {
   /** Name of a rate limit binding, counted per visitor for results that are not cached yet. Default 'IMAGE_LIMITER', used only if it exists. */
   limiter?: string;
   /** Where image addresses start. Default '/img'. */
@@ -21,7 +22,12 @@ export interface ResizerOptions {
    * `"cache": { "enabled": true }` in wrangler.jsonc, or nothing is cached.
    */
   entrypoint?: string;
-}
+} & (
+  /** Name of the R2 bucket binding. Default 'IMAGES'. */
+  | { bucket?: string; s3?: undefined }
+  /** S3-compatible storage. Credentials and region default to AWS_* Worker bindings. */
+  | { s3: S3Options; bucket?: undefined }
+);
 export interface Resizer {
   /** Makes the results, for `entrypoint`. */
   cached: { fetch(request: Request, env: any, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> };

@@ -3,10 +3,18 @@ title: Changelog
 nav: Changelog
 description: What changed in each release, and what to update in your code.
 group: Internals
-order: 16
+order: 17
 ---
 
 While versions start with 0, a new middle number, such as 0.5 to 0.6, can break existing code.
+
+## 0.7.1: S3 on Cloudflare
+
+`@micrograph/cloudflare` 0.5.0, `core` 0.7.1 and `server-node` 0.2.2.
+
+- The Cloudflare Worker can read images from Amazon S3 and other S3-compatible buckets, with [`resizer({ s3 })`](/docs/cloudflare#amazon-s3-and-other-s3-compatible-buckets). R2 works as before.
+- In `@micrograph/cloudflare`, `maxAge: 0` now turns off all caching, including for originals and addresses with a version. A `maxAge` that isn't a whole number from 0 is now an error.
+- `core` and `server-node` only changed inside, to share the S3 code.
 
 ## 0.7.0: one main package
 

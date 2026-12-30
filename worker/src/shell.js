@@ -16,7 +16,7 @@ const homeJsonLd = JSON.stringify([
     operatingSystem: 'Node.js, Browser, Cloudflare Workers, Linux',
     url: 'https://micrograph.dev',
     downloadUrl: 'https://www.npmjs.com/package/@micrograph/core',
-    softwareVersion: '0.7.0',
+    softwareVersion: '0.7.1',
     license: 'https://opensource.org/licenses/MIT',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     description: 'The native build is 5x faster than Sharp with MozJPEG and uses 85% less memory, at the same quality. Fast, low-memory JPEG, WebP and PNG thumbnails from JPEG, WebP, PNG and GIF as one WebAssembly file, written in Blood.',
@@ -97,6 +97,8 @@ button:enabled:is(:hover,:focus-visible){background:var(--hover);border-color:va
 #menu a{position:relative;padding:0 2px 4px;color:var(--soft);text-decoration:none}
 #menu a::before{content:"";position:absolute;inset:-8px -10px} /* room for a finger */
 #menu a:hover,#menu [aria-current]{color:var(--ink)}
+#menu .ext{display:inline-block;margin-left:5px;vertical-align:1px;opacity:.7;transition:transform 120ms steps(2),opacity 120ms ease}
+#menu a:hover .ext{opacity:1;transform:translate(1px,-1px)}
 @media(scripting:none){#menu [aria-current]{box-shadow:0 2px var(--accent)}}
 /* With .live, cells.js or smear.js draws the edges of buttons and the lines under links as parts of a cell. */
 /* Choices are words, with a line under the chosen one. */
@@ -109,5 +111,5 @@ fieldset label:has(:focus-visible){outline:2px solid var(--focus);outline-offset
 fieldset input{position:absolute;inset:0;min-height:0;height:100%;margin:0;opacity:0;cursor:pointer}
 .live .quiet{text-decoration:none}
 ${css}</style></head><body>
-<nav id="menu" aria-label="Pages">${menu.map(([to, name]) => `<a href="${to}"${to === here ? ' aria-current="page"' : ''}>${name}</a>`).join('')}</nav>
+<nav id="menu" aria-label="Pages">${menu.map(([to, name]) => `<a href="${to}"${to === here ? ' aria-current="page"' : ''}>${name}</a>`).join('')}<a href="https://github.com/micrographhq/micrograph">GitHub<svg class="ext" viewBox="0 0 5 5" width="10" height="10" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h4v4h-1V1H1zM3 1h1v1H3zM2 2h1v1H2zM1 3h1v1H1zM0 4h1v1H0z" fill="currentColor"/></svg></a></nav>
 ${body}<script nonce="${nonce}">addEventListener('pageshow',()=>document.documentElement.classList.remove('leaving'));if(!matchMedia('(prefers-reduced-motion: reduce)').matches)addEventListener('click',e=>{if(e.defaultPrevented||e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=e.target.closest('a[href]');if(!a||a.target||a.hasAttribute('download'))return;const u=new URL(a.href,location.href);if(u.origin!==location.origin||u.pathname===location.pathname&&u.search===location.search)return;e.preventDefault();document.documentElement.classList.add('leaving');setTimeout(()=>{location.href=a.href},160)});</script></body></html>`;

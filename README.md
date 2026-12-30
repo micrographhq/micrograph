@@ -153,7 +153,7 @@ try {
 
 ### Resizing by address on Cloudflare
 
-[`@micrograph/cloudflare`](https://micrograph.dev/docs/cloudflare/) is a Worker that resizes images from an R2 bucket, so a page can use them at any
+[`@micrograph/cloudflare`](https://micrograph.dev/docs/cloudflare/) is a Worker that resizes images from R2 or S3-compatible buckets, so a page can use them at any
 size. Its README covers setting it up, choosing the format for each browser, limiting sizes and signing addresses.
 
 ```js
@@ -423,7 +423,7 @@ images count one macroblock in eight, which gets most of the saving.
 
 ## Working on Micrograph
 
-`CONTRIBUTING.md` in the repository covers its layout, the demo site, the Linux command line, building and testing.
+[CONTRIBUTING.md](https://github.com/micrographhq/micrograph/blob/main/CONTRIBUTING.md) covers the repository's layout, the demo site, the command line, building and testing.
 
 ## Licences
 

@@ -1,9 +1,9 @@
 ---
-title: Inspect & limit memory
-nav: Inspect & limit memory
+title: Memory & limits
+nav: Memory & limits
 description: Read an image's size and type without decoding it, and refuse images that need too much memory.
 group: Internals
-order: 13
+order: 14
 ---
 
 ## Read an image's details
