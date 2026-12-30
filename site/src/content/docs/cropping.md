@@ -43,19 +43,19 @@ const banner = await thumbnail(portrait, { width: 960, height: 360, position: 's
 const avatar = await thumbnail(portrait, { width: 160, height: 160, position: 'smart' });
 ```
 
-In an address on [Cloudflare](/docs/cloudflare):
+In an address on [Cloudflare](/docs/cloudflare/):
 
 ```html
 <img src="https://images.example.com/img/team/ana.jpg?width=960&height=360&position=smart" alt="Ana">
 ```
 
-In [React](/docs/react), with an image from your Worker. [Vue](/docs/vue) takes the same, with `width="160"`:
+In [React](/docs/react/), with an image from your Worker. [Vue](/docs/vue/) takes the same, with `width="160"`:
 
 ```jsx
 <Image src="team/ana.jpg" width={160} height={160} position="smart" alt="Ana" />
 ```
 
-In an import with [Vite](/docs/vite):
+In an import with [Vite](/docs/vite/):
 
 ```js
 import ana from './ana.jpg?widths=160,320&aspect=1:1&position=smart&micrograph';
@@ -69,4 +69,4 @@ import ana from './ana.jpg?widths=160,320&aspect=1:1&position=smart&micrograph';
 
 It runs a small local detector that compares patches of light and dark, such as eyes and cheeks. There is no neural network to load, and no image ever leaves your server or browser. It only locates faces to frame the crop, and cannot tell who someone is.
 
-The search takes some extra time and memory, which several smart crops in one [`variants`](/docs/batches) call share. The image is usually read only once. Very large results, and engines with a memory or pixel limit, read it a second time.
+The search takes some extra time and memory, which several smart crops in one [`variants`](/docs/batches/) call share. The image is usually read only once. Very large results, and engines with a memory or pixel limit, read it a second time.

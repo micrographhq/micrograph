@@ -8,10 +8,10 @@ order: 7
 
 ## Where do your images live?
 
-- **In your project, next to the code**: [`@micrograph/vite`](/docs/vite) resizes them when you build.
-- **Uploaded later, or from a content system**: [`@micrograph/cloudflare`](/docs/cloudflare) resizes them from R2 or S3-compatible buckets when a page asks. On your own server, [`@micrograph/server-node`](/docs/server-node) does the same from a folder, S3 or R2.
+- **In your project, next to the code**: [`@micrograph/vite`](/docs/vite/) resizes them when you build.
+- **Uploaded later, or from a content system**: [`@micrograph/cloudflare`](/docs/cloudflare/) resizes them from R2 or S3-compatible buckets when a page asks. On your own server, [`@micrograph/server-node`](/docs/server-node/) does the same from a folder, S3 or R2.
 
-Many sites use both. Either way, [React](/docs/react) and [Vue](/docs/vue) have an `<Image>` component that takes both kinds. For anything else, [`@micrograph/core/responsive`](/docs/responsive) gives you the HTML attributes.
+Many sites use both. Either way, [React](/docs/react/) and [Vue](/docs/vue/) have an `<Image>` component that takes both kinds. For anything else, [`@micrograph/core/responsive`](/docs/responsive/) gives you the HTML attributes.
 
 ```jsx
 import { Image } from '@micrograph/react';
@@ -49,7 +49,7 @@ When you save an image to the bucket, keep three things in your database:
 | Prop | What to keep |
 | --- | --- |
 | src | Its name in the bucket, such as `posts/cover.jpg` |
-| blurhash | Its [BlurHash](/docs/blurhash), to show a placeholder. Leave it out for a transparent image |
+| blurhash | Its [BlurHash](/docs/blurhash/), to show a placeholder. Leave it out for a transparent image |
 | version | Any value that changes when the image is replaced, such as its upload time. A replaced image then shows at once, and each one can be cached for a year |
 
 ```jsx

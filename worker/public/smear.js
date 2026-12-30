@@ -8,7 +8,6 @@ const homes = [...document.querySelectorAll('.cell')]; // which the stylesheet p
 const members = [
   here,
   ...[...field.querySelectorAll('.copy')].map((el) => ({ el, kind: DROPLET })),
-  ...[...field.querySelectorAll('.callout')].map((el) => ({ el, kind: DROPLET, thin: true })),
   ...[...field.querySelectorAll('.quiet, .doc-header, .organic-rule')].map((el) => ({ el, kind: STRAND })),
   ...[...field.querySelectorAll('.charts thead')].map((el) => ({ el, kind: STRAND, thin: true })),
   ...[...field.querySelectorAll('.tabs')].map((tabs) => ({ get el() { return tabs.querySelector(':checked').parentElement; }, kind: STRAND })),

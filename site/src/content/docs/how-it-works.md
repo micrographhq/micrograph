@@ -33,16 +33,16 @@ The file itself is always in memory, plus a few rows. A PNG is read from it in s
 | Interlaced PNG | 4 bytes |
 | Interlaced GIF | 1 byte |
 
-CMYK, RGB and other unusual JPEGs also need more. To refuse images that need too much, [set a limit](/docs/inspect).
+CMYK, RGB and other unusual JPEGs also need more. To refuse images that need too much, [set a limit](/docs/inspect/).
 
 ## Limits
 
-- Results are at most 4096 pixels on a side, or 2000 from the [Cloudflare Worker](/docs/cloudflare).
+- Results are at most 4096 pixels on a side, or 2000 from the [Cloudflare Worker](/docs/cloudflare/) and [Node.js image server](/docs/server-node/).
 - Lossless or transparent WebP and interlaced PNG can be up to 32 megapixels.
 - A PNG can be up to 65,535 pixels on a side.
 - Animated images give a still of their first frame.
 - WebP output is always lossy, and GIF can't be written.
-- AVIF and SVG can't be read. HEIC and camera RAW need [another import](/docs/heic-raw).
+- AVIF and SVG can't be read. HEIC and camera RAW need [another import](/docs/heic-raw/).
 
 ## From Blood
 

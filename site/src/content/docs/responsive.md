@@ -22,7 +22,7 @@ const images = createMicrograph({ endpoint: 'https://images.example.com/img' });
 const { sources, img } = images.getImageProps({ src: 'posts/cover.jpg', alt: 'Mountains', width: 800 });
 ```
 
-`src` is the name of an image behind a [Cloudflare Worker](/docs/cloudflare) or [Node server](/docs/server-node), or one imported with the [Vite plugin](/docs/vite). The result describes a `<picture>`:
+`src` is the name of an image behind a [Cloudflare Worker](/docs/cloudflare/) or [Node server](/docs/server-node/), or one imported with the [Vite plugin](/docs/vite/). The result describes a `<picture>`:
 
 ```js
 {
@@ -51,11 +51,11 @@ for (const [name, value] of Object.entries(attributes)) element.setAttribute(nam
 Object.assign(element.style, style);
 ```
 
-Or create it with `formats: ['auto']`, and the Worker chooses the format from what each browser reads. Any other cache in front of the Worker then has to respect the `Vary` header.
+Or create it with `formats: ['auto']`, and the Worker or Node server chooses the format from what each browser reads. Any other cache in front of it then has to respect the `Vary` header.
 
 ## Options
 
-For `getImageProps`, and the props of the [React](/docs/react) and [Vue](/docs/vue) components. A *dynamic* image is one given by name.
+For `getImageProps`, and the props of the [React](/docs/react/) and [Vue](/docs/vue/) components. A *dynamic* image is one given by name.
 
 | Option | Purpose |
 | --- | --- |
@@ -68,7 +68,7 @@ For `getImageProps`, and the props of the [React](/docs/react) and [Vue](/docs/v
 | fit | `'cover'` (default) crops. `'inside'` keeps the whole image |
 | position | The part a crop keeps: `'center'` (default), `'smart'`, an edge, a corner, or `[x, y]` from 0 to 1. For an imported image, `'smart'` falls back to `'center'` (pass `position=smart` in the Vite import instead) |
 | placeholder | `'blurhash'` (default, if the image has one), a CSS colour, or `'none'` |
-| blurhash | A dynamic image's stored [BlurHash](/docs/blurhash) |
+| blurhash | A dynamic image's stored [BlurHash](/docs/blurhash/) |
 | version | Anything that changes when a dynamic image does, such as its upload time |
 | loading | `'lazy'` (default) or `'eager'` |
 | priority | `true` for the main image at the top of a page. Loads it at once, before others |
@@ -81,11 +81,11 @@ For `createMicrograph`, and `createImage` in React and Vue:
 
 | Setting | Purpose |
 | --- | --- |
-| endpoint | Where the Worker serves images, with its path. Default `/img`, on the same site |
-| widths | The only widths to ask for, in device pixels, as in the Worker's [own setting](/docs/cloudflare#settings). Others are rounded up to the next one. Default any for an image with a `width`, and 400, 800, 1200 and 1600 for the rest |
+| endpoint | Where the Worker or Node server serves images, with its path. Default `/img`, on the same site |
+| widths | The only widths to ask for, in device pixels, matching your Worker's or server's [own setting](/docs/cloudflare/#settings). Others are rounded up to the next one. Default any for an image with a `width`, and 400, 800, 1200 and 1600 for the rest |
 | quality | Default 80 |
 | formats | Formats offered for dynamic images, best first. Default `['webp', 'jpeg']`. `'auto'` has to be the only one |
-| maxEdge | Longest side to ask for, in device pixels. Default 2000, the Worker's own limit |
+| maxEdge | Longest side to ask for, in device pixels. Default 2000, the Worker and Node server limit |
 | decodeBlurhash | Shows a BlurHash as a blurred image. Without it, you get its average colour |
 | provider | Another image service |
 

@@ -16,7 +16,7 @@ import { inspect } from '@micrograph/core/node';
 const info = await inspect(image);
 ```
 
-Outside Node, use `engine.inspect(image)`, which gives the result at once, on the engine you [load yourself](/docs/api).
+Outside Node, use `engine.inspect(image)`, which gives the result at once, on the engine you [load yourself](/docs/api/).
 
 | Field | Meaning |
 | --- | --- |
@@ -44,4 +44,4 @@ const pool = createPool({
 
 Both throw a `RangeError` before any decoding. The estimate is cautious, so some images that would fit are refused. It is not a hard cap on memory. `load` takes the same two limits.
 
-[How it works](/docs/how-it-works) lists how much memory each kind of image needs.
+[How it works](/docs/how-it-works/) lists how much memory each kind of image needs.

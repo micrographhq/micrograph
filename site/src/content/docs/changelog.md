@@ -12,7 +12,7 @@ While versions start with 0, a new middle number, such as 0.5 to 0.6, can break 
 
 `@micrograph/cloudflare` 0.5.0, `core` 0.7.1 and `server-node` 0.2.2.
 
-- The Cloudflare Worker can read images from Amazon S3 and other S3-compatible buckets, with [`resizer({ s3 })`](/docs/cloudflare#amazon-s3-and-other-s3-compatible-buckets). R2 works as before.
+- The Cloudflare Worker can read images from Amazon S3 and other S3-compatible buckets, with [`resizer({ s3 })`](/docs/cloudflare/#amazon-s3-and-other-s3-compatible-buckets). R2 works as before.
 - In `@micrograph/cloudflare`, `maxAge: 0` now turns off all caching, including for originals and addresses with a version. A `maxAge` that isn't a whole number from 0 is now an error.
 - `core` and `server-node` only changed inside, to share the S3 code.
 
@@ -42,7 +42,7 @@ Then run `npm uninstall @micrograph/image @micrograph/responsive @micrograph/raw
 
 `@micrograph/server-node` 0.2.0, `cloudflare` 0.3.0 and `responsive` 0.2.1.
 
-- First release of [`@micrograph/server-node`](/docs/server-node), an image server for Node, with the engine as native code for Linux.
+- First release of [`@micrograph/server-node`](/docs/server-node/), an image server for Node, with the engine as native code for Linux.
 - `signedProvider` moved from `@micrograph/cloudflare/sign` to `@micrograph/responsive/sign`, and its `key` is now `signingKey`. Addresses that are already signed still work.
 - In `@micrograph/cloudflare`, `maxAge: 0` now also applies to addresses with a version.
 
@@ -76,7 +76,7 @@ Then run `npm uninstall @micrograph/image @micrograph/responsive @micrograph/raw
 
 ## 29 December 2026
 
-- `@micrograph/image` 0.5.1 added [`crop`](/docs/cropping) and `enlarge`, and 0.5.2 lets the HEIC package pass images straight to the engine.
+- `@micrograph/image` 0.5.1 added [`crop`](/docs/cropping/) and `enlarge`, and 0.5.2 lets the HEIC package pass images straight to the engine.
 - First releases of `@micrograph/raw` and `@micrograph/heic`.
 - `@micrograph/image` 0.5.0 replaced `micrograph-image`. It added GIF input, PNG output, smart crops, BlurHash, `variants` and pools that read files themselves.
 - First releases of `@micrograph/vite`, `react`, `vue`, `cloudflare` and `responsive`.

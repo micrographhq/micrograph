@@ -46,13 +46,13 @@ npx wrangler deploy
 - Resizing takes more CPU than the free plan allows, so it needs Workers Paid.
 - Images in the bucket can be up to 25 MiB.
 
-The [React](/docs/react) and [Vue](/docs/vue) components write these addresses for you.
+The [React](/docs/react/) and [Vue](/docs/vue/) components write these addresses for you.
 
-To do the same on a server of your own, use the [Node.js image server](/docs/server-node).
+To do the same on a server of your own, use the [Node.js image server](/docs/server-node/).
 
 ## Amazon S3 and other S3-compatible buckets
 
-You can use Amazon S3, R2's S3 API, or another S3-compatible store such as Backblaze B2, DigitalOcean Spaces or MinIO. Use the same `s3` settings as the [Node.js image server](/docs/server-node).
+You can use Amazon S3, R2's S3 API, or another S3-compatible store such as Backblaze B2, DigitalOcean Spaces or MinIO. Use the same `s3` settings as the [Node.js image server](/docs/server-node/).
 
 ```js
 import { resizer } from '@micrograph/cloudflare';
@@ -103,7 +103,7 @@ Micrograph signs S3 requests automatically. The Worker uses the same image addre
 | format | `jpeg` (default), `webp`, `png` or `auto` |
 | v | The image's version |
 
-Sides go from 16 to 2000 pixels, and images are never enlarged.
+Sides go from 16 to 2000 pixels, and URL resizing never enlarges images (use `@micrograph/core` with `enlarge: true` if you need upscaling).
 
 `format=auto` gives WebP to browsers that read it. Others get PNG if the image can have transparency, or JPEG.
 
@@ -145,7 +145,7 @@ The Worker reads only its configured bucket, but anyone who knows an image's nam
   Give `createImage` or `createMicrograph` the same `widths`, so that browsers are told the size they get.
 - Add a [rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) named `IMAGE_LIMITER`. Cached results don't count.
 
-To sign, set `signingKeyBinding` as above, and give the same long random value to the Worker and to your site. `signedUrls` is in `@micrograph/core/sign`, and works with [`createMicrograph`](/docs/responsive) and with `createImage` in React or Vue:
+To sign, set `signingKeyBinding` as above, and give the same long random value to the Worker and to your site. `signedUrls` is in `@micrograph/core/sign`, and works with [`createMicrograph`](/docs/responsive/) and with `createImage` in React or Vue:
 
 ```sh
 npx wrangler secret put SIGNING_KEY

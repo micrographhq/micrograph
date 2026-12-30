@@ -19,7 +19,7 @@ The engine doesn't read RAW or HEIC itself. Both come with `@micrograph/core`, a
 npm install @micrograph/core
 ```
 
-Both turn the image into a JPEG, which you can then [resize as usual](/docs/options).
+Both turn the image into a JPEG, which you can then [resize as usual](/docs/options/).
 
 ## RAW
 
@@ -34,7 +34,7 @@ Cameras put a finished JPEG in their RAW files, and this finds the largest one. 
 - It is tested with DNG files from an iPhone and a Canon, and a Canon CRW. For CR2, ARW and PEF, only the first part of real files is tested.
 - It is made to read NEF, CR3, RAF, ORF and RW2 too, but is not yet tested with a camera's own JPEG from those.
 - An ordinary TIFF is not RAW, and JPEG XL inside a DNG can't be read.
-- Some cameras store a JPEG smaller than the image. `engine.inspect` [gives its size](/docs/inspect).
+- Some cameras store a JPEG smaller than the image. [`inspect`](/docs/inspect/) gives its size.
 
 ## HEIC
 
@@ -56,7 +56,7 @@ const small = await heicToJpeg(image, engine, { size: 800 });
 
 ## Shrink an upload
 
-This is the [browser example](/docs#browser) with both added:
+This is the [browser example](/docs/#browser) with both added:
 
 ```js
 import { load } from '@micrograph/core';

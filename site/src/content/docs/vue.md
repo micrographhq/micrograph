@@ -29,8 +29,8 @@ import hero from './hero.jpg?micrograph';
 
 `src` can be:
 
-- **An imported image**, which uses the copies made by the [Vite plugin](/docs/vite). Install that separately.
-- **A name**, such as `posts/cover.jpg`. The browser asks your [Cloudflare Worker](/docs/cloudflare) or [Node server](/docs/server-node) for the size it needs, at `/img` on the same site.
+- **An imported image**, which uses the copies made by the [Vite plugin](/docs/vite/). Install that separately.
+- **A name**, such as `posts/cover.jpg`. The browser asks your [Cloudflare Worker](/docs/cloudflare/) or [Node server](/docs/server-node/) for the size it needs, at `/img` on the same site.
 - **A full address** on another site, which is shown as it is, not resized.
 
 It renders ordinary `<picture>`, `<source>` and `<img>` elements, on the server too, and adds about 2 KB.
@@ -52,12 +52,12 @@ export const Image = createImage({
 
 `decodeBlurhash` is in the main package, so run `npm install @micrograph/core` as well if you use it.
 
-See [all the settings](/docs/responsive#settings).
+See [all the settings](/docs/responsive/#settings).
 
 ## Props
 
-`alt` is required. Use `alt=""` for decoration. The rest are optional, and [described in Responsive images](/docs/responsive#options): `src`, `width`, `height`, `sizes`, `quality`, `format`, `fit`, `position`, `placeholder`, `blurhash`, `version`, `loading`, `priority`, `unoptimized` and `provider`.
+`alt` is required. Use `alt=""` for decoration. The rest are optional, and [described in Responsive images](/docs/responsive/#options): `src`, `width`, `height`, `sizes`, `quality`, `format`, `fit`, `position`, `placeholder`, `blurhash`, `version`, `loading`, `priority`, `unoptimized` and `provider`.
 
 Anything else, such as `class`, `style` or `@load`, goes on the `<img>`.
 
-[Images on a website](/docs/websites) covers choosing sizes, the CSS to add and storing placeholders.
+[Images on a website](/docs/websites/) covers choosing sizes, the CSS to add and storing placeholders.
