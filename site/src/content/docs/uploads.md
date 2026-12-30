@@ -4,7 +4,6 @@ nav: Processing uploads
 description: Check an uploaded image’s dimensions and create two WebP sizes in Node with Micrograph.
 group: Start
 order: 1.5
-hidden: true
 ---
 
 Once your app has received a file, pass its bytes to Micrograph as a `Buffer` or `Uint8Array`. For multipart forms, use the file field’s bytes.
