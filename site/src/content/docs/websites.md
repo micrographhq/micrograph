@@ -9,7 +9,7 @@ order: 7
 ## Where do your images live?
 
 - **In your project, next to the code**: [`@micrograph/vite`](/docs/vite) resizes them when you build.
-- **Uploaded later, or from a content system**: [`@micrograph/cloudflare`](/docs/cloudflare) resizes them from an R2 bucket when a page asks. On your own server, [`@micrograph/server-node`](/docs/server-node) does the same from a folder, S3 or R2.
+- **Uploaded later, or from a content system**: [`@micrograph/cloudflare`](/docs/cloudflare) resizes them from R2 or S3-compatible buckets when a page asks. On your own server, [`@micrograph/server-node`](/docs/server-node) does the same from a folder, S3 or R2.
 
 Many sites use both. Either way, [React](/docs/react) and [Vue](/docs/vue) have an `<Image>` component that takes both kinds. For anything else, [`@micrograph/core/responsive`](/docs/responsive) gives you the HTML attributes.
 

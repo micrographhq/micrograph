@@ -39,9 +39,9 @@ const groups = [
         rows: longRows.whole,
       },
       {
-        title: 'The slowest images',
-        note: '99% finish under p99; Slowest is the worst one.',
-        columns: [['p99', 'ms'], ['Slowest', 'ms']],
+        title: 'Speed and slowest image',
+        note: 'Average throughput (higher is better) and the worst single image.',
+        columns: [['Speed', '/s'], ['Slowest', 'ms']],
         rows: longRows.slow,
       },
     ],

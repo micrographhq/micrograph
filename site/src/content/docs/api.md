@@ -2,8 +2,8 @@
 title: API reference
 nav: API reference
 description: Every function in @micrograph/core, what it returns and the errors it throws.
-group: Start
-order: 6
+group: Internals
+order: 15
 ---
 
 ## @micrograph/core/node

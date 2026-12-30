@@ -6,3 +6,9 @@ resizer({ widths: [400, 800], signingKeyBinding: 'SIGNING_KEY', maxAge: 60 }).fe
 // @ts-expect-error the setting before 0.4
 resizer({ secret: 'SIGNING_KEY' });
 createMicrograph({ provider: signedUrls({ signingKey: 'x' }), formats: ['auto'] }).getImageProps({ src: 'a.jpg', version: 2 });
+
+resizer({ s3: { bucket: 'images', region: 'auto', endpoint: 'https://storage.example.com', prefix: 'originals', pathStyle: true } });
+// @ts-expect-error supply either a native R2 binding or S3 options
+resizer({ bucket: 'IMAGES', s3: { bucket: 'images' } });
+// @ts-expect-error S3 requires a bucket name
+resizer({ s3: { region: 'auto' } });

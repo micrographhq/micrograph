@@ -3,6 +3,11 @@ const POINTS = ['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bott
 const MAX_EDGE = 2000; // device pixels, to bound the work that one address can ask for
 const clamp = (n, low, high) => Math.min(Math.max(n, low), high);
 
+/** A relative image name whose path will not be normalized by a filesystem or HTTP client. */
+export function validImageName(name) {
+  return !/[\\\0]/.test(name) && name.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
 /**
  * Reads ?size=800&dpr=2&quality=80&format=webp, or width and height with an optional fit in place of size, clamped
  * to what the servers allow. A crop also takes position, as a name or as x,y. Null for text that is not a number, for a

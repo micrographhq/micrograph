@@ -3,7 +3,7 @@ title: How it works
 nav: How it works
 description: Why Micrograph is fast and needs little memory, and where its limits are.
 group: Internals
-order: 14
+order: 13
 ---
 
 ## The main idea
@@ -43,3 +43,30 @@ CMYK, RGB and other unusual JPEGs also need more. To refuse images that need too
 - Animated images give a still of their first frame.
 - WebP output is always lossy, and GIF can't be written.
 - AVIF and SVG can't be read. HEIC and camera RAW need [another import](/docs/heic-raw).
+
+## From Blood
+
+The [source code](https://github.com/micrographhq/micrograph) is on GitHub. A program written in Blood 0.0.24 can use the engine directly:
+
+```sh
+blood pkg add github:micrographhq/micrograph --branch main --path engine/image --name image
+blood pkg add github:micrographhq/micrograph --branch main --path engine/thumb --name thumb --allow-ffi \
+  --allow-callback thumb_close --allow-callback thumb_feed --allow-callback thumb_finish \
+  --allow-callback thumb_inspect --allow-callback thumb_make --allow-callback thumb_open \
+  --allow-callback thumb_pixels --allow-callback thumb_samples
+```
+
+Blood records the exact commit in `package.lock`, so later changes to `main` don't reach your program until you update.
+
+This makes a WebP that fits inside 800 x 800 pixels:
+
+```blood
+fn small(bytes: [u8]) -> Option<Vec<Vec<u8>>> fails { image.Error } {
+    thumb.make(bytes, [thumb.Request {
+        width: 800, height: 800, cover: false, x: 0.5, y: 0.5, smart: false,
+        area: image.jpeg.WHOLE, enlarge: false, quality: 80, margin: 100, format: .Some(.Webp),
+    }])?
+}
+```
+
+The result has one file for each request in the list. These functions can change between releases.

@@ -46,7 +46,7 @@ npx micrograph-server --s3-bucket my-images --s3-region auto \
   --s3-endpoint https://ACCOUNT_ID.r2.cloudflarestorage.com --cache cache
 ```
 
-Other stores that work like S3 do too. Some, such as MinIO, also need `--s3-path-style`.
+Other stores that work like S3 do too. Some, such as MinIO, also need `--s3-path-style`. The [Cloudflare Worker](/docs/cloudflare#amazon-s3-and-other-s3-compatible-buckets) supports the same S3 settings.
 
 ## Signed URLs
 

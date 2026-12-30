@@ -79,9 +79,9 @@ export function createHandler(wasm) {
     const { pathname, searchParams } = new URL(request.url);
     // Docs pages that have moved. The first version of a package on npm links to /docs/core.
     const reading = request.method === 'GET' || request.method === 'HEAD';
-    const [, moved, end] = reading && /^\/docs\/(core|heic|rust|go)(\.md|\/?)$/.exec(pathname) || [];
+    const [, moved, end] = reading && /^\/docs\/(core|heic|rust|go|other-languages)(\.md|\/?)$/.exec(pathname) || [];
     if (moved) {
-      const destination = { core: 'responsive', heic: 'heic-raw', rust: 'other-languages', go: 'other-languages' };
+      const destination = { core: 'responsive', heic: 'heic-raw', rust: 'cli', go: 'cli', 'other-languages': 'cli' };
       return Response.redirect(new URL(`/docs/${destination[moved]}${end || '/'}`, request.url), 301);
     }
     if (reading && /^(\/docs)?\/install\/?$/.test(pathname)) return Response.redirect(new URL('/docs', request.url), 301);

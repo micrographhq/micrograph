@@ -30,14 +30,14 @@ import hero from './hero.jpg?micrograph';
 `src` can be:
 
 - **An imported image**, which uses the copies made by the [Vite plugin](/docs/vite). Install that separately.
-- **A name**, such as `posts/cover.jpg`. The browser asks your [Cloudflare Worker](/docs/cloudflare) for the size it needs, at `/img` on the same site.
+- **A name**, such as `posts/cover.jpg`. The browser asks your [Cloudflare Worker](/docs/cloudflare) or [Node server](/docs/server-node) for the size it needs, at `/img` on the same site.
 - **A full address** on another site, which is shown as it is, not resized.
 
 It renders ordinary `<picture>`, `<source>` and `<img>` elements, on the server too, and adds about 2 KB.
 
 ## Your own settings
 
-If your Worker is on another domain, or you want other widths, make the component once and import it from there:
+If your Worker or server is on another domain, or you want blurred placeholders, make the component once and import it from there:
 
 ```js
 // image.js
@@ -46,8 +46,7 @@ import { decodeBlurhash } from '@micrograph/core/blurhash';
 
 export const Image = createImage({
   endpoint: 'https://images.example.com/img',
-  widths: [80, 160, 400, 800, 1200, 1600], // optional: the only ones to ask for, the same as in your Worker
-  decodeBlurhash, // optional, 0.6 KB: a blurred placeholder instead of a plain colour
+  decodeBlurhash, // optional, 0.6 KB: blurred placeholder instead of a plain colour
 });
 ```
 
