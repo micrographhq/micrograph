@@ -63,6 +63,7 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
   for (const [file, expected] of [
     ['worker/public/docs/index.html', /<meta name="description"/],
     ['worker/public/docs/index.html', /application\/ld\+json/],
+    ['worker/public/docs/index.html', /href="\/docs\/uploads\/">\s*Processing uploads/],
     ['worker/public/docs/index.html', /type="text\/markdown" href="\/docs\/install\.md"/],
     ['worker/public/docs/react/index.html', /@micrograph\/react/],
     ['worker/public/docs/vue/index.html', /@micrograph\/vue/],
