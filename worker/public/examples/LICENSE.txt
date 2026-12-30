@@ -1,0 +1,8 @@
+Example images for the test page, from Unsplash, resized by Unsplash to 4000 px wide.
+Free to use under the Unsplash License (https://unsplash.com/license).
+
+redlight.jpg    by Freddie Addery    https://unsplash.com/photos/yc9wCmjzrJM
+lookout.jpg     by Natalya Letunova  https://unsplash.com/photos/gF8aHM445P4
+railway.jpg     by Florian Olivo     https://unsplash.com/photos/_F2HOc1Skk8
+pachinko.jpg    by james chan        https://unsplash.com/photos/jD0kMkVJpB4
+glasses.jpg     by Richard Jaimes    https://unsplash.com/photos/4B6-E8c7t9I

@@ -1,0 +1,507 @@
+namespace thumb
+
+priv fn u16_at(b: [u8], at: u64, le: bool) -> u32 {
+    if at + 2 > b.len() { return 0 }
+    let x = b[at].to_u32()
+    let y = b[at + 1].to_u32()
+    if le { x | (y << 8) } else { (x << 8) | y }
+}
+
+priv fn u32_at(b: [u8], at: u64, le: bool) -> u32 {
+    let x = u16_at(b, at, le)
+    let y = u16_at(b, at + 2, le)
+    if le { x | (y << 16) } else { (x << 16) | y }
+}
+
+priv fn tiff_orientation(tiff: [u8]) -> u32 {
+    if tiff.len() < 8 { return 1 }
+    let le = tiff[0] == 0x49
+    let ifd = u32_at(tiff, 4, le).to_u64()
+    let count = u16_at(tiff, ifd, le).to_u64()
+    for i in 0..count {
+        let entry = ifd + 2 + i * 12
+        if u16_at(tiff, entry, le) == 0x0112 {
+            let v = u16_at(tiff, entry + 8, le)
+            return if v >= 1 && v <= 8 { v } else { 1 }
+        }
+    }
+    1
+}
+
+/// The next marker segment before the image data, as its marker and where its payload starts and ends.
+priv fn next_segment(b: [u8], mut at: u64) -> Option<(u8, u64, u64)> {
+    while at + 4 <= b.len() {
+        let marker = b[at + 1]
+        if b[at] != 0xff || marker == 0xff { at += 1; continue }
+        if marker == 0xda || marker == 0xd9 { return .None }
+        let size = u16_at(b, at + 2, false).to_u64()
+        if size < 2 || at + 2 + size > b.len() { return .None }
+        let from = at + 4
+        at += 2 + size
+        return .Some((marker, from, at))
+    }
+    .None
+}
+
+/// EXIF orientation 1..8, or 1 when the tag is absent or damaged.
+pub fn orientation(b: [u8]) -> u32 {
+    let at: u64 = 2
+    while next_segment(b, mut at) is .Some((marker, from, end)) {
+        if marker == 0xe1 && end - from >= 14 && b[from..from + 4].eq(b"Exif") { return tiff_orientation(b[from + 6..end]) }
+    }
+    1
+}
+
+/// True when the profile's own description says sRGB, which is what viewers assume anyway.
+priv fn is_srgb(p: [u8]) -> bool {
+    if p.len() < 132 { return false }
+    let count = u32_at(p, 128, false).to_u64()
+    if count > 100 { return false }
+    for i in 0..count {
+        let e = 132 + i * 12
+        if u32_at(p, e, false) != 0x64657363 { continue }
+        let at = u32_at(p, e + 4, false).to_u64()
+        let end = at + u32_at(p, e + 8, false).to_u64()
+        if end > p.len() { return false }
+        // Matches both ASCII and UTF-16 spellings.
+        let hit: u32 = 0
+        for j in at..end {
+            let c = p[j]
+            if c == 0 { continue }
+            let want: u8 = if hit == 0 { 's' } else if hit == 1 { 'R' } else if hit == 2 { 'G' } else { 'B' }
+            if c == want { hit += 1; if hit == 4 { return true } } else { hit = if c == 's' { 1 } else { 0 } }
+        }
+        return false
+    }
+    false
+}
+
+/// The file's ICC profile segments, ready to copy, or nothing when absent or plain sRGB.
+pub fn colour_segments(b: [u8]) -> Vec<u8> {
+    let offsets = [0u64; 256]
+    let count: u64 = 0
+    let at: u64 = 2
+    while next_segment(b, mut at) is .Some((marker, from, end)) {
+        if marker != 0xe2 || end - from <= 16 || !b[from..from + 12].eq(b"ICC_PROFILE\x00") { continue }
+        let index = b[from + 12].to_u64()
+        let total = b[from + 13].to_u64()
+        if index == 1 && total == 1 && is_srgb(b[from + 14..end]) { return [] }
+        if index == 0 || index > total || (count != 0 && total != count) || offsets[index] != 0 { return [] }
+        offsets[index] = from - 4
+        count = total
+    }
+    // APP2 chunks may occur in any order. WebP needs contiguous profile bytes.
+    let out: Vec<u8> = []
+    for i in 0..count {
+        let start = offsets[i + 1]
+        if start == 0 { return [] }
+        let end = start + 2 + u16_at(b, start + 2, false).to_u64()
+        out.push_bytes(b[start..end])
+    }
+    out
+}
+
+/// Where a WebP chunk's payload starts and ends, or (0, 0) when it is absent.
+priv fn webp_chunk(b: [u8], name: [u8]) -> (u64, u64) {
+    let at: u64 = 12
+    while at + 8 <= b.len() {
+        let size = u32_at(b, at + 4, true).to_u64()
+        let end = at + 8 + size
+        if end > b.len() { break }
+        if b[at..at + 4].eq(name) { return (at + 8, end) }
+        at = end + (size & 1)
+    }
+    (0, 0)
+}
+
+/// Like `orientation`, for WebP. Some writers keep JPEG's "Exif" prefix.
+pub fn webp_orientation(b: [u8]) -> u32 {
+    let (at, end) = webp_chunk(b, b"EXIF")
+    if end >= at + 6 && b[at..at + 6].eq(b"Exif\x00\x00") { at += 6 }
+    tiff_orientation(b[at..end])
+}
+
+/// Like `orientation`, for whichever format this is.
+priv fn any_orientation(b: [u8]) -> u32 {
+    if image.is_gif(b) { return 1 }
+    if image.is_webp(b) { webp_orientation(b) } else if image.is_png(b) { tiff_orientation(image.png_exif(b)) } else { orientation(b) }
+}
+
+/// The profile inside `colour_segments`' JPEG segments, for WebP output.
+priv fn join_segments(segments: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at + 18 <= segments.len() {
+        let end = at + 2 + u16_at(segments, at + 2, false).to_u64()
+        out.push_bytes(segments[at + 18..end])
+        at = end
+    }
+    out
+}
+
+/// A WebP file's colour profile, or nothing when it is absent, plain sRGB or not RGB.
+pub fn webp_profile(b: [u8]) -> Vec<u8> {
+    let (at, end) = webp_chunk(b, b"ICCP")
+    worth_keeping(b[at..end])
+}
+
+priv fn worth_keeping(profile: [u8]) -> Vec<u8> {
+    if profile.len() < 132 || !profile[16..20].eq(b"RGB ") || is_srgb(profile) { return [] }
+    profile.to_vec()
+}
+
+/// A colour profile cut into JPEG segments.
+priv fn cut_segments(profile: [u8]) -> Vec<u8> {
+    let room: u64 = 65519
+    let count = (profile.len() + room - 1) / room
+    if count > 255 { return [] }
+    let out: Vec<u8> = Vec.with_capacity_u8(profile.len() + count * 18)
+    for i in 0..count {
+        let from = i * room
+        let to = std.num.min<u64>(from + room, profile.len())
+        let size = to - from + 16
+        out.push_bytes([0xff, 0xe2, (size >> 8).to_u8(), (size & 255).to_u8()])
+        out.push_bytes(b"ICC_PROFILE\x00")
+        out.push_bytes([(i + 1).to_u8(), count.to_u8()])
+        out.push_bytes(profile[from..to])
+    }
+    out
+}
+
+priv const CAPS: image.Caps = image.Caps { max_pixels: 100_000_000 }
+
+/// One image to write, as it arrives from JavaScript or C.
+@derive(Copy)
+pub struct Request {
+    width: u32,
+    height: u32,
+    /// Fill the box and crop, rather than fit inside it.
+    cover: bool,
+    /// The point to centre a crop on, from 0 to 1 across and down the upright image.
+    x: f64,
+    y: f64,
+    /// Find that point instead.
+    smart: bool,
+    /// The part of the image to use, as if the rest had been cut off first.
+    area: image.jpeg.Area,
+    /// Fill the box even if that takes more pixels than the image has.
+    enlarge: bool,
+    quality: u32,
+    margin: u32,
+    /// Nothing to only write that point.
+    format: Option<image.jpeg.Format>,
+}
+
+/// How much smart crops may keep of an image, in bytes, while their places are not known.
+priv const KEPT: u64 = 24 << 20
+
+/// The general decoder, for the few JPEG layouts the streaming one leaves alone.
+priv fn general(bytes: [u8], orders: [image.jpeg.Order], profile: view image.jpeg.Profile, mut made: image.jpeg.Made) fails { image.Error } {
+    let caps = image.Caps.default()
+    let head = image.inspect(bytes, caps)?
+    let source = image.jpeg_decode(bytes, caps)?
+    if head.channels == 3 { image.raster_thumbnails(source, orders, profile, mut made) }
+    // CMYK is converted, so its profile no longer describes the pixels.
+    else { image.raster_thumbnails(source, orders, image.jpeg.Profile { segments: [], whole: [] }, mut made) }
+}
+
+priv fn same_area(a: image.jpeg.Area, b: image.jpeg.Area) -> bool {
+    a.left == b.left && a.top == b.top && a.width == b.width && a.height == b.height
+}
+
+/// Requests for the same pixels go in one order, so they share a resampling.
+priv fn orders_for(requests: [Request], orientation: u32) -> Vec<image.jpeg.Order> {
+    let orders: Vec<image.jpeg.Order> = []
+    for i in 0..requests.len() {
+        let r = requests[i]
+        let .Some(format) = r.format else { continue }
+        let job = image.jpeg.Job { slot: i, format, quality: r.quality }
+        let known = for order in mut orders {
+            let fit = order.fit
+            if fit.width == r.width && fit.height == r.height && fit.cover == r.cover && fit.x == r.x && fit.y == r.y && fit.open == r.smart && same_area(fit.area, r.area) && fit.enlarge == r.enlarge && order.margin == r.margin {
+                order.jobs.push(job)
+                break true
+            }
+        } else { false }
+        if !known {
+            let fit = image.jpeg.Fit { width: r.width, height: r.height, cover: r.cover, x: r.x, y: r.y, open: r.smart, area: r.area, enlarge: r.enlarge }
+            orders.push(image.jpeg.Order { fit, margin: r.margin, orientation, jobs: [job] })
+        }
+    }
+    orders
+}
+
+/// What is known about a call's files before the image is decoded.
+priv struct Making {
+    requests: Vec<Request>,
+    head: image.Header,
+    turn: u32,
+    smart: bool,
+    orders: Vec<image.jpeg.Order>,
+}
+
+/// Looks at an image's headers for the files in `requests`. Nothing if smart crops would have to keep too much.
+priv fn prepare(bytes: [u8], move requests: Vec<Request>) -> Option<Making> fails { image.Error } {
+    let smart = false
+    let turn = any_orientation(bytes)
+    let head = image.inspect(bytes, CAPS)?
+    for r in mut requests {
+        if r.width == 0 || r.height == 0 || r.quality == 0 || r.quality > 100 { fail image.Error.Unsupported }
+        r.smart = r.smart && cuts(head.w, head.h, turn, r.width.to_f64() / r.height.to_f64())
+        smart = smart || r.smart
+    }
+    let orders = orders_for(requests, turn)
+    if smart {
+        let from_jpeg = !image.is_webp(bytes) && !image.is_gif(bytes) && !image.is_png(bytes)
+        let kept: u64 = 0
+        for order in orders { kept += image.jpeg.kept_bytes(head.w, head.h, head.has_alpha, from_jpeg, order) }
+        if kept > KEPT { return .None }
+        for i in 0..2u64 {
+            let size = if i == 0 { SMALL } else { LARGER }
+            let job = image.jpeg.Job { slot: requests.len() + i, format: .Preview, quality: 80 }
+            orders.push(image.jpeg.Order { fit: preview_fit(size), margin: 100, orientation: turn, jobs: [job] })
+        }
+    }
+    .Some(Making { requests: move requests, head, turn, smart, orders: move orders })
+}
+
+/// Somewhere to put every file of `m`, and the previews for its smart crops after them.
+priv fn slots(m: view Making) -> image.jpeg.Made {
+    let files: Vec<Vec<u8>> = []
+    for _ in 0..m.requests.len() + (if m.smart { 2 } else { 0 }) { files.push([]) }
+    image.jpeg.Made { files: move files, open: [] }
+}
+
+/// The files, once the image is decoded into `made`. Smart crops are cut and written here.
+priv fn complete(m: view Making, move made: image.jpeg.Made) -> Vec<Vec<u8>> {
+    let count = m.requests.len()
+    let files = move made.files
+    let seen = if m.smart { subject(std.mem.take(mut files[count]), files[count + 1]) } else { Subject { rgb: [], faces: [] } }
+    for picture in move made.open {
+        let fit = picture.order.fit
+        let (x, y) = focus(seen, fit.width.to_f64() / fit.height.to_f64())
+        image.jpeg.finish_at(move picture, m.head.w, m.head.h, x, y, mut files)
+    }
+    for i in 0..count {
+        let r = m.requests[i]
+        if r.format.is_some() { continue }
+        let (x, y) = if r.smart { focus(seen, r.width.to_f64() / r.height.to_f64()) } else { (r.x, r.y) }
+        let point = [0u8; 16]
+        std.bytes.store_u64_le_slice(mut point, 0, std.f64.to_bits(x))
+        std.bytes.store_u64_le_slice(mut point, 8, std.f64.to_bits(y))
+        files[i] = point.to_vec()
+    }
+    files.truncate(count)
+    files
+}
+
+/// Writes a file for each of `requests`, upright, and decodes the image once for all of them. Takes JPEG, WebP, GIF or
+/// PNG. A `margin` is how far above the output size, in percent, the decoder may stop shrinking: 200 is careful,
+/// 100 fastest. Nothing if smart crops would have to keep too much.
+pub fn make(bytes: [u8], move requests: Vec<Request>) -> Option<Vec<Vec<u8>>> fails { image.Error } {
+    let .Some(m) = prepare(bytes, move requests)? else { return .None }
+    let made = slots(m)
+    if m.orders.len() > 0 { decode(bytes, m.orders, mut made)? }
+    .Some(complete(m, move made))
+}
+
+priv fn png_profile(bytes: [u8]) -> image.jpeg.Profile {
+    let whole = worth_keeping(image.png_profile(bytes))
+    image.jpeg.Profile { segments: cut_segments(whole), whole: move whole }
+}
+
+priv fn decode(bytes: [u8], orders: [image.jpeg.Order], mut made: image.jpeg.Made) fails { image.Error } {
+    if image.is_gif(bytes) {
+        image.gif_thumbnails(bytes, CAPS, orders, image.jpeg.Profile { segments: [], whole: [] }, mut made)?
+    } else if image.is_webp(bytes) {
+        let whole = webp_profile(bytes)
+        let profile = image.jpeg.Profile { segments: cut_segments(whole), whole: move whole }
+        image.webp_thumbnails(bytes, CAPS, orders, profile, mut made)?
+    } else if image.is_png(bytes) {
+        image.png_thumbnails(bytes, CAPS, orders, png_profile(bytes), mut made)?
+    } else {
+        let segments = colour_segments(bytes)
+        let whole = join_segments(segments)
+        let profile = image.jpeg.Profile { segments: move segments, whole: move whole }
+        if !image.jpeg.thumbnails(bytes, CAPS, orders, profile, mut made)? { general(bytes, orders, profile, mut made)? }
+    }
+}
+
+/// The output's pixel count, from the headers alone, or a negative error as for `c_make`. The last four are the part of
+/// the image to use, as in `c_make`.
+@export("thumb_pixels")
+pub fn c_pixels(bytes: [u8], width: u32, height: u32, cover: u32, left: f64, top: f64, across: f64, down: f64) -> i32 {
+    if width == 0 || height == 0 { return -1 }
+    let result: Result<image.Header, image.Error> = try { .Ok(image.inspect(bytes, CAPS)?) } catch { err => .Err(err) }
+    match result {
+        .Ok(head) => {
+            let turn = any_orientation(bytes)
+            let at = image.jpeg.place(head.w, head.h, image.jpeg.Fit { width, height, cover: cover & 1 == 1, x: 0.5, y: 0.5, open: false, enlarge: cover & 2 == 2, area: image.jpeg.Area { left, top, width: across, height: down } }, turn)
+            (at.w * at.h).to_i32()
+        },
+        .Err(e) => error_code(e),
+    }
+}
+
+priv fn error_code(e: image.Error) -> i32 {
+    match e {
+        .Unsupported => -1,
+        .Malformed => -2,
+        .PixelLimit { .. } => -3,
+    }
+}
+
+/// The requests in `numbers`, twelve each, or nothing if a preview is too large.
+priv fn read_requests(numbers: [f64]) -> Option<Vec<Request>> {
+    let requests: Vec<Request> = []
+    for i in 0..numbers.len() / 12 {
+        let n = numbers[i * 12..i * 12 + 12]
+        let format: Option<image.jpeg.Format> = match n[7].to_u32() { 0 => .Some(.Jpeg), 1 => .Some(.Webp), 2 => .Some(.Png), 3 => .Some(.Preview), _ => .None }
+        let smart = n[3] < 0.0
+        let r = Request { width: n[0].to_u32(), height: n[1].to_u32(), cover: n[2].to_u32() & 1 == 1, enlarge: n[2].to_u32() & 2 == 2, x: if smart { 0.5 } else { n[3] }, y: if smart { 0.5 } else { n[4] }, smart, quality: n[5].to_u32(), margin: std.num.max<u32>(100, n[6].to_u32()), format, area: image.jpeg.Area { left: n[8], top: n[9], width: n[10], height: n[11] } }
+        if n[7] == 3.0 && (r.width > 255 || r.height > 255) { return .None }
+        requests.push(r)
+    }
+    .Some(move requests)
+}
+
+/// Copies files to `out` one after the other, and their lengths to `lengths`. Returns 0, or -4 if one does not fit.
+priv fn write_out(files: [Vec<u8>], mut lengths: [u32], mut out: [u8]) -> i32 {
+    let at: u64 = 0
+    for i in 0..files.len() {
+        let end = at + files[i].len()
+        if end > out.len() { return -4 }
+        let _ = std.slice.copy_bytes(mut out[at..end], files[i].view_of())
+        lengths[i] = (end - at).to_u32()
+        at = end
+    }
+    0
+}
+
+/// Resizes one image to several files, decoding it once. Each request is twelve numbers: width and height, 1 to fill that
+/// box and crop or 0 to fit inside it, plus 2 to enlarge a smaller image, the x and y to centre the crop on, quality, margin, and the format: 0 for JPEG,
+/// 1 for WebP, 2 for PNG and 3 for a small RGB preview. A negative x is a smart crop, which finds that point itself, and
+/// format 4 writes only the point, as two f64. The crop's centre goes from 0 to 1 across and down the upright
+/// image, or as near as its edges allow. The last four numbers are the part of the image to use: its left, top, width
+/// and height, from 0 to 1 of the upright image, or 0, 0, 1, 1 for all of it. A smart crop needs all of it. Writes the files to `out` one after the other, and their lengths to `lengths`.
+/// Returns 0, or a negative error: -1 unsupported, -2 malformed, -3 too many pixels, -4 `out` is too small,
+/// -5 a smart crop needs too much memory, so ask for its point first.
+@export("thumb_make")
+pub fn c_make(bytes: [u8], numbers: [f64], mut lengths: [u32], mut out: [u8]) -> i32 {
+    let .Some(requests) = read_requests(numbers) else { return -1 }
+    if lengths.len() < requests.len() { return -4 }
+    let result: Result<Option<Vec<Vec<u8>>>, image.Error> = try { .Ok(make(bytes, move requests)?) } catch { err => .Err(err) }
+    match result {
+        .Ok(.None) => -5,
+        .Ok(.Some(files)) => write_out(files, mut lengths, mut out),
+        .Err(e) => error_code(e),
+    }
+}
+
+/// A PNG on its way in.
+priv struct Reading {
+    making: Making,
+    reader: image.PngReader,
+    profile: image.jpeg.Profile,
+}
+
+priv fn open(bytes: [u8], move requests: Vec<Request>) -> Option<Reading> fails { image.Error } {
+    if !image.is_png(bytes) { fail image.Error.Unsupported }
+    let .Some(making) = prepare(bytes, move requests)? else { return .None }
+    let (reader, _, _) = image.png_reader(bytes, CAPS, making.orders)?
+    .Some(Reading { making: move making, reader: move reader, profile: png_profile(bytes) })
+}
+
+/// `thumb_make` for a PNG that need not be in memory whole. `bytes` is the file with one empty IDAT chunk in place of all
+/// of its own. Those go to `thumb_feed` next, and `thumb_finish` writes the files. Sets `handle[0]` for them.
+@export("thumb_open")
+pub fn c_open(bytes: [u8], numbers: [f64], mut handle: [u64]) -> i32 {
+    let .Some(requests) = read_requests(numbers) else { return -1 }
+    let result: Result<Option<Reading>, image.Error> = try { .Ok(open(bytes, move requests)?) } catch { err => .Err(err) }
+    match move result {
+        .Ok(.None) => -5,
+        .Ok(.Some(reading)) => {
+            handle[0] = std.hot.box_new(move reading)
+            0
+        },
+        .Err(e) => error_code(e),
+    }
+}
+
+/// Takes in the next bytes of the file's IDAT chunks, and returns how many. Start with the rest the next time.
+/// After an error, only `thumb_close` is left to call.
+@export("thumb_feed")
+pub fn c_feed(handle: u64, bytes: [u8]) -> i32 {
+    let reading = std.hot.box_take<Reading>(handle)
+    // A crop's point can be known without the pixels.
+    let result: Result<u64, image.Error> = try { .Ok(if reading.making.orders.len() > 0 { reading.reader.feed(bytes)? } else { bytes.len() }) } catch { err => .Err(err) }
+    std.hot.box_put(handle, move reading)
+    match result {
+        // Not even the start of a chunk, so more of the same would never end.
+        .Ok(0) => -2,
+        .Ok(n) => n.to_i32(),
+        .Err(e) => error_code(e),
+    }
+}
+
+/// Takes the next `rows` rows of the image as 8-bit 4:2:0 samples, in place of `thumb_feed`, for a file that says RGB:
+/// brightness in `luma`, and both colours by turns in `pairs`. `place` is the bytes from one row to the next, the column
+/// and row to start at, and `rows`. `factors` are as in `samples_row`. After an error, only `thumb_close` is left to call.
+@export("thumb_samples")
+pub fn c_samples(handle: u64, luma: [u8], pairs: [u8], place: [u32], factors: [i32]) -> i32 {
+    if place.len() != 4 || factors.len() != 6 { return -2 }
+    let reading = std.hot.box_take<Reading>(handle)
+    // A crop's point can be known without the pixels.
+    let result: Result<(), image.Error> = try {
+        if reading.making.orders.len() > 0 {
+            reading.reader.samples(luma, pairs, place[0].to_u64(), place[1].to_u64(), place[2].to_u64(), place[3].to_u64(),
+                [factors[0], factors[1], factors[2], factors[3], factors[4], factors[5]])?
+        }
+        .Ok(())
+    } catch { err => .Err(err) }
+    std.hot.box_put(handle, move reading)
+    match result {
+        .Ok(_) => 0,
+        .Err(e) => error_code(e),
+    }
+}
+
+/// Writes the files as `thumb_make` does, once every IDAT chunk or row is in, and frees the handle.
+@export("thumb_finish")
+pub fn c_finish(handle: u64, mut lengths: [u32], mut out: [u8]) -> i32 {
+    let reading = std.hot.box_into_inner<Reading>(handle)
+    if lengths.len() < reading.making.requests.len() { return -4 }
+    let made = slots(reading.making)
+    let result: Result<Vec<Vec<u8>>, image.Error> = try {
+        if reading.making.orders.len() > 0 { reading.reader.finish(reading.profile, mut made)? }
+        .Ok(complete(reading.making, move made))
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(files) => write_out(files, mut lengths, mut out),
+        .Err(e) => error_code(e),
+    }
+}
+
+/// Gives up on a handle that `thumb_finish` has not freed.
+@export("thumb_close")
+pub fn c_close(handle: u64) { let _ = std.hot.try_box_drop<Reading>(handle) }
+
+/// Six u32 fields: stored width, height, orientation, alpha, progressive JPEG, whole raster.
+@export("thumb_inspect")
+pub fn c_inspect(bytes: [u8], mut out: [u32]) -> i32 {
+    if out.len() < 6 { return -4 }
+    let result: Result<(image.Header, bool, bool), image.Error> = try { .Ok(image.thumbnail_info(bytes, CAPS)?) } catch { err => .Err(err) }
+    match result {
+        .Ok(info) => {
+            let (head, progressive, whole) = info
+            out[0] = head.w
+            out[1] = head.h
+            out[2] = any_orientation(bytes)
+            out[3] = if head.has_alpha { 1 } else { 0 }
+            out[4] = if progressive { 1 } else { 0 }
+            out[5] = if whole { 1 } else { 0 }
+            0
+        },
+        .Err(e) => error_code(e),
+    }
+}

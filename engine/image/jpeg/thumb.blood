@@ -1,0 +1,1466 @@
+namespace image.jpeg
+
+// JPEG to smaller JPEG without a full-size raster. Each component is entropy decoded,
+// inverse transformed at 1, 2, 4 or 8 samples per block, resampled through a ring of rows
+// and re-encoded, all in YCbCr. Memory is a few rows plus the output planes.
+
+const F_LEN: u32 = 63
+const F_SLOW: u32 = 0x8000
+const F_EOB: u32 = 0x4000
+
+/// `one`: the code that starts each 11-bit window, as its length in bits 0..4 and its symbol
+/// from bit 8. 0 when the code is longer, which `limit`, `delta` and `symbols` resolve.
+priv struct SymbolTable {
+    one: [u16; 2048],
+    limit: [u32; 18],
+    delta: [i32; 18],
+    symbols: [u8; 256],
+}
+
+@overflow(wrap)
+priv fn symbol_table(table: view Huffman) -> SymbolTable {
+    let t = SymbolTable { one: [0; 2048], limit: [0; 18], delta: [0; 18], symbols: [0; 256] }
+    let n: u32 = 0
+    for s in table.symbols { if n < 256 { t.symbols[n] = s; n += 1 } }
+    let code: u32 = 0
+    let index: u32 = 0
+    for l in 1..17u32 {
+        t.delta[l] = index.to_i32() - code.to_i32()
+        for _ in 0..table.counts[l].to_u32() {
+            if l <= 11 && index < 256 {
+                let lo = code << (11 - l)
+                for w in lo..lo + (1u32 << (11 - l)) {
+                    if w < 2048 { t.one[w] = (l | (t.symbols[index].to_u32() << 8)).to_u16() }
+                }
+            }
+            code += 1
+            index += 1
+        }
+        t.limit[l] = code << (16 - l)
+        code = code << 1
+    }
+    t
+}
+
+/// A code of 12 bits or more, packed as in `SymbolTable.one`, or 0 when `win` starts with none.
+@cold
+@overflow(wrap)
+priv fn long_symbol(t: view SymbolTable, win: u64) -> u32 {
+    let w = (win >> 48).to_u32()
+    for l in 12..17u32 {
+        if w < t.limit[l] {
+            let i = (w >> (16 - l)).to_i32() + t.delta[l]
+            return l | (t.symbols[(i & 255).to_u32()].to_u32() << 8)
+        }
+    }
+    0
+}
+
+/// `one`: a single symbol. Bits 0..5 bits to consume, 6..9 zero run, 10..13 value size still
+/// to read, 14 end of block, 15 not resolvable here, 16..31 the value when already read.
+/// `many`: as many whole symbols as fit, for coefficients nobody needs. Bits 0..5 bits to
+/// consume, 6..12 positions advanced, 14 end of block, 0 when the first code is too long.
+/// It looks at 13 bits, since longer windows hold more symbols.
+priv struct FastTable {
+    one: [u32; 2048],
+    many: [u16; 8192],
+    codes: SymbolTable,
+}
+
+@overflow(wrap)
+priv fn fast_table(table: view Huffman, is_dc: bool) -> FastTable {
+    let t = FastTable { one: [F_SLOW; 2048], many: [0; 8192], codes: symbol_table(table) }
+    for w in 0..2048u32 {
+        let code = t.codes.one[w].to_u32()
+        if code == 0 { continue }
+        let l = code & 31
+        let sym = code >> 8
+        let run = sym >> 4
+        let size = sym & 15
+        if !is_dc && sym == 0 { t.one[w] = l | F_EOB }
+        else if !is_dc && size == 0 { t.one[w] = l | (15u32 << 6) }
+        else if l + size <= 11 {
+            let v = if size == 0 { 0 } else { take_value(w.to_u64() << (53 + l).to_u64(), size.to_u64()) }
+            t.one[w] = (l + size) | (run << 6) | (v.to_u32() << 16)
+        } else { t.one[w] = l | (run << 6) | (size << 10) }
+    }
+    if is_dc { return t }
+    for w in 0..8192u32 {
+        let used: u32 = 0
+        let adv: u32 = 0
+        let flag: u32 = 0
+        while used < 13 {
+            let code = t.codes.one[((w << used) & 8191) >> 2].to_u32()
+            let l = code & 31
+            if l == 0 || used + l > 13 { break }
+            let sym = code >> 8
+            if sym == 0 { used += l; flag = F_EOB; break }
+            if used + l + (sym & 15) > 20 { break }
+            used += l + (sym & 15)
+            adv += (sym >> 4) + 1
+        }
+        if adv < 100 { t.many[w] = (used | (adv << 6) | flag).to_u16() }
+    }
+    t
+}
+
+/// The stream at bit `p`, left aligned, with at least 33 real bits. No state but `p`, and no
+/// branch that depends on the data. Expects words already swapped; past the end reads zeros.
+@inline(always)
+@overflow(wrap)
+priv fn window(data: [u8], p: u64) -> u64 {
+    let from = (p >> 5) * 4
+    if from + 8 <= data.len() {
+        let pair = std.bytes.load_u64_le(data, from)
+        return ((pair << 32) | (pair >> 32)) << (p & 31)
+    }
+    window_tail(data, p)
+}
+
+@cold
+@overflow(wrap)
+priv fn window_tail(data: [u8], p: u64) -> u64 {
+    let from = (p >> 5) * 4
+    let whole = data.len() / 4 * 4
+    let v: u64 = 0
+    for i in 0..8u64 {
+        let at = from + i
+        // The last partial word was never swapped.
+        let b: u64 = if at < whole { data[at ^ 3].to_u64() } else if at < data.len() { data[at].to_u64() } else { 0 }
+        v = (v << 8) | b
+    }
+    v << (p & 31)
+}
+
+/// WebAssembly has no byte swap, so reverse each word of the stream once, before reading it.
+@overflow(wrap)
+priv fn swap_words(mut data: [u8], start: u64, size: u64) {
+    let at = start
+    let end = start + size
+    let order = std.simd.u8x16.from_array([3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12])
+    while at + 16 <= end {
+        std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(data, at), order), mut data, at)
+        at += 16
+    }
+    while at + 4 <= end {
+        std.bytes.store_u32_le_slice(mut data, at, std.bytes.load_u32_be(data, at))
+        at += 4
+    }
+}
+
+/// (symbol, length) of a code too long for `one`. A window with no code reads as end of block.
+@cold
+@overflow(wrap)
+priv fn slow_symbol(t: view FastTable, win: u64) -> (u32, u64) {
+    let code = long_symbol(t.codes, win)
+    if code == 0 { (0, 16) } else { (code >> 8, (code & 31).to_u64()) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn take_value(buf: u64, size: u64) -> i32 {
+    // Standard EXTEND: a leading zero bit means negative.
+    let raw = ((buf >> 1) >> (63 - size)).to_i32()
+    let neg = 1 - (buf >> 63).to_i32()
+    raw - neg * ((1i32 << size.to_i32()) - 1)
+}
+
+/// One block starting at bit `p`. Coefficients up to zigzag index `last` land dequantized in
+/// `coeffs` at `slots[k]`; the rest are only stepped over. Returns (p, dc, last index read), where 0 means DC alone.
+@inline(always)
+@overflow(wrap)
+priv fn thumb_block(data: [u8], from: u64, dc: view FastTable, ac: view FastTable,
+    quant: view [i32; 64], slots: view [u8; 64], last: u32, pred: i32, mut coeffs: [i32; 128]) -> (u64, i32, u32) {
+    let p = from
+    let win = window(data, p)
+    let e = dc.one[win >> 53]
+    let diff: i32 = 0
+    let used = (e & F_LEN).to_u64()
+    if e & (F_SLOW | (15u32 << 10)) == 0 { diff = e.to_i32() >> 16 }
+    else {
+        let size = ((e >> 10) & 15).to_u64()
+        if e & F_SLOW != 0 { let (s, l) = slow_symbol(dc, win); size = (s & 15).to_u64(); used = l }
+        if size > 0 { diff = take_value(win << used, size); used += size }
+    }
+    p += used
+    let value = pred + diff
+    coeffs[0] = value * quant[0]
+    let k: u32 = 1
+    let top: u32 = 0
+    while k <= last {
+        let bits = window(data, p)
+        let x = ac.one[bits >> 53]
+        if x & (F_SLOW | F_EOB | (15u32 << 10)) == 0 {
+            // Short symbols use 11 bits at most, so two more always fit in this window.
+            let n = (x & F_LEN).to_u64()
+            p += n
+            bits = bits << n
+            k += (x >> 6) & 15
+            coeffs[slots[k & 63] & 127] = (x.to_i32() >> 16) * quant[k & 63]
+            top = k
+            k += 1
+            if k > last { break }
+            x = ac.one[bits >> 53]
+            if x & (F_SLOW | F_EOB | (15u32 << 10)) != 0 { if x & (F_SLOW | F_EOB) == F_EOB { return (p + (x & F_LEN).to_u64(), value, top) }; continue }
+            n = (x & F_LEN).to_u64()
+            p += n
+            bits = bits << n
+            k += (x >> 6) & 15
+            coeffs[slots[k & 63] & 127] = (x.to_i32() >> 16) * quant[k & 63]
+            top = k
+            k += 1
+            if k > last { break }
+            x = ac.one[bits >> 53]
+            if x & (F_SLOW | F_EOB | (15u32 << 10)) != 0 { if x & (F_SLOW | F_EOB) == F_EOB { return (p + (x & F_LEN).to_u64(), value, top) }; continue }
+            p += (x & F_LEN).to_u64()
+            k += (x >> 6) & 15
+            coeffs[slots[k & 63] & 127] = (x.to_i32() >> 16) * quant[k & 63]
+            top = k
+            k += 1
+            continue
+        }
+        let run = (x >> 6) & 15
+        let size = ((x >> 10) & 15).to_u64()
+        let n = (x & F_LEN).to_u64()
+        if x & F_SLOW != 0 {
+            let (s, l) = slow_symbol(ac, bits)
+            if s == 0 { return (p + l, value, top) }
+            run = s >> 4
+            size = (s & 15).to_u64()
+            n = l
+        } else if x & F_EOB != 0 { return (p + n, value, top) }
+        k += run
+        if size > 0 { coeffs[slots[k & 63] & 127] = take_value(bits << n, size) * quant[k & 63] }
+        top = k
+        p += n + size
+        k += 1
+    }
+    while k < 64 {
+        let bits = window(data, p)
+        let m = ac.many[bits >> 51].to_u32()
+        let adv = (m >> 6) & 127
+        if m != 0 && k + adv <= 63 {
+            let n = (m & F_LEN).to_u64()
+            p += n
+            k += adv
+            if m & F_EOB != 0 { return (p, value, top) }
+            // Entries here use 20 bits at most, which leaves the 13 this lookup needs.
+            m = ac.many[(bits << n) >> 51].to_u32()
+            adv = (m >> 6) & 127
+            if m != 0 && k + adv <= 63 {
+                p += (m & F_LEN).to_u64()
+                k += adv
+                if m & F_EOB != 0 { return (p, value, top) }
+            }
+            continue
+        }
+        let x = ac.one[bits >> 53]
+        let run = (x >> 6) & 15
+        let n = ((x & F_LEN) + ((x >> 10) & 15)).to_u64()
+        if x & F_SLOW != 0 {
+            let (s, l) = slow_symbol(ac, bits)
+            if s == 0 { return (p + l, value, top) }
+            run = s >> 4
+            n = l + (s & 15).to_u64()
+        } else if x & F_EOB != 0 { return (p + n, value, top) }
+        p += n
+        k += run + 1
+    }
+    (p, value, top)
+}
+
+/// How much of a scan is held at once.
+priv const PIECE: u64 = 65536
+
+/// Where a restart interval begins, in the scan without its stuffing and in the file.
+pub struct Restart { at: u64, from: u64 }
+
+/// A scan's entropy-coded bytes a piece at a time, without byte stuffing and with each word swapped for [[window]].
+/// Only this copy is changed, never the file. Bit positions count from the start of the piece.
+pub struct ScanBits {
+    bytes: Vec<u8>,
+    len: u64,
+    /// The whole words at the start that are swapped. A shorter last one lies as it was, for [[window_tail]].
+    swapped: u64,
+    /// How much of the scan came before this piece, and where in the file the next one begins.
+    base: u64,
+    from: u64,
+    ended: bool,
+    /// The bytes one unit can use at most, and the bit from which too few are left for another.
+    margin: u64,
+    limit: u64,
+    restarts: Vec<Restart>,
+}
+
+/// Starts reading at byte `start`, for units of at most `blocks` blocks.
+priv fn scan_bits(data: [u8], start: u64, blocks: u64) -> ScanBits {
+    // A block uses 64 codes with their values, at most 31 bits each.
+    let s = ScanBits { bytes: Vec.filled(PIECE, 0), len: 0, swapped: 0, base: 0, from: start, ended: false, margin: blocks * 256 + 16, limit: 0, restarts: [] }
+    let _ = s.refill(data, 0)
+    s
+}
+
+/// The blocks of `components` in one unit of a scan.
+priv fn unit_blocks(scan: view Scan, components: [Component]) -> u64 {
+    if scan.components.len() == 1 { return 1 }
+    let blocks: u64 = 0
+    for sc in scan.components { blocks += components[sc.index].h.to_u64() * components[sc.index].v.to_u64() }
+    blocks
+}
+
+pub fn ScanBits.view(s: view ScanBits) -> [u8] { s.bytes.view_of()[0..s.len] }
+
+/// Whether bit `p` is past the end of interval `segment`.
+pub fn ScanBits.passed(s: view ScanBits, p: u64, segment: u64) -> bool {
+    if segment < s.restarts.len() { return s.base * 8 + p > s.restarts[segment].at * 8 }
+    s.ended && p > s.len * 8
+}
+
+/// Drops what is before bit `p`, and fills the piece up again. Returns where `p` is now.
+@cold
+@overflow(wrap)
+pub fn ScanBits.refill(mut s: ScanBits, data: [u8], p: u64) -> u64 {
+    if s.ended { return p }
+    let used = std.num.min<u64>((p >> 5) * 4, s.swapped)
+    s.bytes.copy_within(0, used, s.len - used)
+    s.len -= used
+    s.swapped -= used
+    s.base += used
+    unstuff(mut s, data)
+    let whole = s.len / 4 * 4
+    let bytes = s.bytes.view_of_mut()
+    swap_words(mut bytes, s.swapped, whole - s.swapped)
+    s.swapped = whole
+    s.limit = if s.ended { 0xffff_ffff_ffff_ffff } else { (s.len - s.margin) * 8 }
+    p - used * 8
+}
+
+/// Moves to restart `segment`, and returns its bit, or nothing if the scan has no such restart.
+pub fn ScanBits.restart(mut s: ScanBits, data: [u8], segment: u64) -> Option<u64> {
+    while segment >= s.restarts.len() && !s.ended { let _ = s.refill(data, s.swapped * 8) }
+    if segment >= s.restarts.len() { return .None }
+    let at = s.restarts[segment].at
+    if at >= s.base { return .Some((at - s.base) * 8) }
+    // A damaged interval ran past this one's start, so go back to it.
+    s.from = s.restarts[segment].from
+    s.restarts.truncate(segment + 1)
+    s.base = at
+    s.len = 0
+    s.swapped = 0
+    s.ended = false
+    .Some(s.refill(data, 0))
+}
+
+/// Adds bytes to the piece until it is full or the scan ends, without byte stuffing or restart markers.
+@overflow(wrap)
+priv fn unstuff(mut s: ScanBits, data: [u8]) {
+    let n = data.len()
+    let from = s.from
+    let to = s.len
+    let out = s.bytes.view_of_mut()
+    let ff = std.simd.u8x16.splat(0xffu8)
+    s.ended = true
+    while from < n {
+        if to + 16 > PIECE { s.ended = false; break }
+        if from + 16 <= n {
+            let v = std.simd.u8x16.load(data, from)
+            let m = std.simd.boolx16.bitmask(v == ff)
+            std.simd.u8x16.store(v, mut out, to)
+            if m == 0 {
+                from += 16
+                to += 16
+                continue
+            }
+            let clean = m.trailing_zeros().to_u64()
+            from += clean
+            to += clean
+        } else if data[from] != 0xff {
+            out[to] = data[from]
+            from += 1
+            to += 1
+            continue
+        }
+        // data[from] is 0xff
+        let next = from + 1
+        while next < n && data[next] == 0xff { next += 1 }
+        if next >= n { break }
+        let code = data[next]
+        if code == 0 { out[to] = 0xff; to += 1 }
+        else if code >= 0xd0 && code <= 0xd7 { s.restarts.push(Restart { at: s.base + to, from: next + 1 }) }
+        else { break }
+        from = next + 1
+    }
+    s.from = from
+    s.len = to
+}
+
+// ---- inverse transforms, each straight to bytes ----
+
+@inline(always)
+@overflow(wrap)
+priv fn put4(v: simd<i32, 4>, mut out: [u8], at: u64, stride: u64) {
+    let a = v.to_array()
+    std.bytes.store_u32_le_slice(mut out, at, a[0].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride, a[1].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 2, a[2].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 3, a[3].to_u32())
+}
+
+/// Written out, because a loop here is not unrolled when building for size.
+@inline(always)
+@overflow(wrap)
+priv fn put8(v: simd<i32, 8>, mut out: [u8], at: u64, stride: u64) {
+    let a = v.to_array()
+    std.bytes.store_u32_le_slice(mut out, at + stride * 0, a[0].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 1, a[1].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 2, a[2].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 3, a[3].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 4, a[4].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 5, a[5].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 6, a[6].to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride * 7, a[7].to_u32())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn quad(v: [simd<i32, 4>; 4], bias: i32, shift: i32) -> [simd<i32, 4>; 4] {
+    let e0 = (v[0] + v[2]) * lanes(2896) + lanes(bias)
+    let e1 = (v[0] - v[2]) * lanes(2896) + lanes(bias)
+    let o0 = v[1] * lanes(3784) + v[3] * lanes(1567)
+    let o1 = v[1] * lanes(1567) - v[3] * lanes(3784)
+    let n = lanes(shift)
+    [(e0 + o0) >> n, (e1 + o1) >> n, (e1 - o1) >> n, (e0 - o0) >> n]
+}
+
+@inline(always)
+priv fn turn4(v: [simd<i32, 4>; 4]) -> [simd<i32, 4>; 4] {
+    let (a, b, c, d) = image.transpose4(v[0], v[1], v[2], v[3])
+    [a, b, c, d]
+}
+
+/// The 4x4 low frequencies of an 8x8 block, as a half-size block.
+@inline
+@overflow(wrap)
+priv fn shrink4(c: view [i32; 128], mut out: [u8], at: u64, stride: u64) {
+    let s: [i32] = c[0..16]
+    let rows = [std.simd.i32x4.load_slice(s, 0), std.simd.i32x4.load_slice(s, 4), std.simd.i32x4.load_slice(s, 8), std.simd.i32x4.load_slice(s, 12)]
+    let p = quad(turn4(quad(rows, 1024, 11)), 16384 + (128 << 15), 15)
+    put4(image.clip4(p[0]) | (image.clip4(p[1]) << lanes(8)) | (image.clip4(p[2]) << lanes(16)) | (image.clip4(p[3]) << lanes(24)), mut out, at, stride)
+}
+
+@inline
+@overflow(wrap)
+priv fn shrink2(c: view [i32; 128], mut out: [u8], at: u64, stride: u64) {
+    let a = c[0] + c[1]; let b = c[0] - c[1]; let d = c[2] + c[3]; let e = c[2] - c[3]
+    out[at] = clamp(((a + d + 4) >> 3) + 128)
+    out[at + 1] = clamp(((b + e + 4) >> 3) + 128)
+    out[at + stride] = clamp(((a - d + 4) >> 3) + 128)
+    out[at + stride + 1] = clamp(((b - e + 4) >> 3) + 128)
+}
+
+@inline
+@overflow(wrap)
+priv fn shrink8(c: view [i32; 128], mut out: [u8], at: u64, stride: u64) {
+    let s: [i32] = c[0..64]
+    let rows = [
+        std.simd.i32x8.load_slice(s, 0), std.simd.i32x8.load_slice(s, 8), std.simd.i32x8.load_slice(s, 16), std.simd.i32x8.load_slice(s, 24),
+        std.simd.i32x8.load_slice(s, 32), std.simd.i32x8.load_slice(s, 40), std.simd.i32x8.load_slice(s, 48), std.simd.i32x8.load_slice(s, 56),
+    ]
+    let p = butterfly8(transpose8_fast(butterfly8(rows, 11)), 18)
+    let mid = lanes8(128)
+    let lo = image.clip8(p[0] + mid) | (image.clip8(p[1] + mid) << lanes8(8)) | (image.clip8(p[2] + mid) << lanes8(16)) | (image.clip8(p[3] + mid) << lanes8(24))
+    let hi = image.clip8(p[4] + mid) | (image.clip8(p[5] + mid) << lanes8(8)) | (image.clip8(p[6] + mid) << lanes8(16)) | (image.clip8(p[7] + mid) << lanes8(24))
+    put8(lo, mut out, at, stride)
+    put8(hi, mut out, at + 4, stride)
+}
+
+/// Transforms `c` at `n` samples a side and clears what the next block needs clear.
+@inline
+@overflow(wrap)
+priv fn emit_block(mut c: [i32; 128], n: u64, top: u32, mut out: [u8], at: u64, stride: u64) {
+    if top == 0 || n == 1 {
+        let v = clamp(((c[0] + 4) >> 3) + 128)
+        if n == 4 { put4(lanes((v.to_u32() * 0x01010101).to_i32()), mut out, at, stride) }
+        else if n == 8 {
+            let four = lanes8((v.to_u32() * 0x01010101).to_i32())
+            put8(four, mut out, at, stride)
+            put8(four, mut out, at + 4, stride)
+        } else if n == 2 {
+            out[at] = v; out[at + 1] = v
+            out[at + stride] = v; out[at + stride + 1] = v
+        } else { out[at] = v }
+        return
+    }
+    if n == 4 {
+        shrink4(c, mut out, at, stride)
+        std.simd.i32x8.store_slice(lanes8(0), mut c, 0)
+        std.simd.i32x8.store_slice(lanes8(0), mut c, 8)
+    } else if n == 2 {
+        shrink2(c, mut out, at, stride)
+        c[1] = 0; c[2] = 0; c[3] = 0
+    } else {
+        shrink8(c, mut out, at, stride)
+        for i in 0..8u64 { std.simd.i32x8.store_slice(lanes8(0), mut c, i * 8) }
+    }
+}
+
+// ---- streaming Lanczos resampler for one plane ----
+
+pub struct Weights { taps: u64, start: Vec<u32>, w: Vec<i16> }
+
+priv fn lanczos3(x: f64) -> f64 {
+    let a = if x < 0.0 { -x } else { x }
+    if a < 0.000001 { return 1.0 }
+    if a >= 3.0 { return 0.0 }
+    let p = a * 3.141592653589793
+    3.0 * std.f64.sin(p) * std.f64.sin(p / 3.0) / (p * p)
+}
+
+/// Sine and cosine of `t * step` for each `t` below `n`, one after the other.
+priv fn turns(step: f64, n: u64) -> Vec<f64> {
+    let table: Vec<f64> = []
+    for t in 0..n {
+        table.push(std.f64.sin(t.to_f64() * step))
+        table.push(std.f64.cos(t.to_f64() * step))
+    }
+    table
+}
+
+/// `avail` is the whole samples present, `step` the source distance between outputs and `phase` a
+/// shift in outputs. Weights sum to exactly `gain`.
+priv fn weights(avail: u64, dst: u64, step: f64, phase: f64, round: u64, gain: i32) -> Weights {
+    let stretch = if step > 1.0 { step } else { 1.0 }
+    let reach = 3.0 * stretch
+    let span = ((reach * 2.0).to_u64() + 2 + round - 1) / round * round
+    // More taps than samples would only add zeros, and rows to the ring.
+    let taps = std.num.min<u64>(span, (avail + round - 1) / round * round)
+    let result = Weights { taps, start: [], w: Vec.filled<i16>(dst * taps, 0) }
+    let raw: Vec<f64> = Vec.filled<f64>(taps, 0.0)
+    let limit = if avail > taps { avail - taps } else { 0 }
+    let whole = turns(3.141592653589793 / stretch, span)
+    let third = turns(3.141592653589793 / stretch / 3.0, span)
+    for i in 0..dst {
+        let center = (i.to_f64() + 0.5 + phase) * step - 0.5
+        let first = std.f64.floor(center - reach).to_i64() + 1
+        let base: i64 = if first < 0 { 0 } else if first > limit.to_i64() { limit.to_i64() } else { first }
+        result.start.push(base.to_u32())
+        let row = result.w.slice_mut(i * taps, i * taps + taps)
+        // Rows clear of the edges take the quick way, unless rounding is too close to call.
+        if first == base && taps == span && first + span.to_i64() <= avail.to_i64()
+            && quick_row(first, center, stretch, whole, third, gain, mut raw, mut row) { continue }
+        for t in 0..taps { raw[t] = 0.0 }
+        let sum: f64 = 0.0
+        for t in 0..span.to_i64() {
+            let s = first + t
+            let v = lanczos3((s.to_f64() - center) / stretch)
+            let c = if s < 0 { 0i64 } else if s >= avail.to_i64() { avail.to_i64() - 1 } else { s }
+            let slot = c - base
+            if slot >= 0 && slot < taps.to_i64() { raw[slot.to_u64()] += v; sum += v }
+        }
+        let total: i32 = 0
+        let best: u64 = 0
+        for t in 0..taps {
+            let q = std.f64.floor(raw[t] / sum * gain.to_f64() + 0.5).to_i32()
+            row[t] = q.to_i16()
+            total += q
+            if raw[t] > raw[best] { best = t }
+        }
+        let fixed = row[best].to_i32() + gain - total
+        row[best] = fixed.to_i16()
+    }
+    result
+}
+
+/// One output's weights from the sines in `whole` and `third`, turned to its position with the
+/// angle sum rule. That is a hair off `lanczos3`, so it answers false where the last bits of a
+/// weight could decide how it rounds, and `row` then needs the slow way.
+@overflow(wrap)
+priv fn quick_row(first: i64, center: f64, stretch: f64, whole: view Vec<f64>, third: view Vec<f64>, gain: i32, mut raw: Vec<f64>, mut row: [i16]) -> bool {
+    let n = raw.len()
+    let from = (first.to_f64() - center) / stretch * 3.141592653589793
+    let s1 = std.f64.sin(from); let c1 = std.f64.cos(from)
+    let s3 = std.f64.sin(from / 3.0); let c3 = std.f64.cos(from / 3.0)
+    let sum: f64 = 0.0
+    let best: u64 = 0
+    for t in 0..n {
+        let x = ((first + t.to_i64()).to_f64() - center) / stretch
+        let a = if x < 0.0 { -x } else { x }
+        let v: f64 = 0.0
+        if a < 0.001 { v = lanczos3(x) }
+        else if a < 3.0 {
+            let p = x * 3.141592653589793
+            let one = s1 * whole[t * 2 + 1] + c1 * whole[t * 2]
+            let other = s3 * third[t * 2 + 1] + c3 * third[t * 2]
+            v = 3.0 * one * other / (p * p)
+        }
+        raw[t] = v
+        sum += v
+        if v > raw[best] { best = t }
+    }
+    let scale = gain.to_f64() / sum
+    let total: i32 = 0
+    for t in 0..n {
+        let at = raw[t] * scale + 0.5
+        let down = std.f64.floor(at)
+        let rest = at - down
+        if rest < 0.00001 || rest > 0.99999 {
+            // Zeros past the reach are exact.
+            if raw[t] != 0.0 { return false }
+        }
+        let q = down.to_i32()
+        row[t] = q.to_i16()
+        total += q
+    }
+    if total == gain { return true }
+    // The largest weight takes up the rounding. Near ties go by the exact values, as in `weights`.
+    let close = raw[best] - 0.000000001
+    let pick = n
+    let top: f64 = 0.0
+    for t in 0..n {
+        if raw[t] >= close {
+            let v = lanczos3(((first + t.to_i64()).to_f64() - center) / stretch)
+            if pick == n || v > top { pick = t; top = v }
+        }
+    }
+    let fixed = row[pick].to_i32() + gain - total
+    row[pick] = fixed.to_i16()
+    true
+}
+
+/// How samples map to the output's range: output is `(sample * gain * 64 + bias) >> 20`.
+@derive(Copy)
+pub struct Levels { gain: i32, bias: i32 }
+
+pub const FULL_RANGE: Levels = Levels { gain: 16384, bias: 524288 }
+/// Video range as WebP stores it: luma 16..235 and chroma 16..240.
+pub const VIDEO_LUMA: Levels = Levels { gain: 19077, bias: 524288 - 16 * 64 * 19077 }
+pub const VIDEO_CHROMA: Levels = Levels { gain: 18651, bias: 524288 + 128 * 1048576 - 128 * 64 * 18651 }
+
+/// Full range in, video range out, for WebP output.
+pub const TO_VIDEO_LUMA: Levels = Levels { gain: 14071, bias: 524288 + 16 * 1048576 }
+pub const TO_VIDEO_CHROMA: Levels = Levels { gain: 14392, bias: 524288 + 128 * 1048576 - 128 * 64 * 14392 }
+
+/// `video` says which range the samples have. WebP output needs video range and the others full range, and
+/// `jobs` that need both get full range first.
+pub fn levels_for(video: bool, jobs: [Job], chroma: bool) -> Vec<Levels> {
+    let levels: Vec<Levels> = []
+    for webp in [false, true] {
+        if !(for job in jobs { if (job.format == .Webp) == webp { break true } } else { false }) { continue }
+        levels.push(if video == webp { FULL_RANGE }
+            else if video { if chroma { VIDEO_CHROMA } else { VIDEO_LUMA } }
+            else if chroma { TO_VIDEO_CHROMA } else { TO_VIDEO_LUMA })
+    }
+    levels
+}
+
+@derive(Copy)
+priv struct Span { from: u64, to: u64 }
+
+priv fn span_of(w: view Weights, avail: u64) -> Span {
+    let last = w.start[w.start.len() - 1].to_u64()
+    Span { from: w.start[0].to_u64(), to: std.num.min<u64>(last + w.taps, avail) }
+}
+
+/// The blocks of `n` samples with any inside.
+priv fn blocks_of(s: Span, n: u64) -> Span { Span { from: s.from / n, to: (s.to + n - 1) / n } }
+
+/// The least span that holds both.
+priv fn join(a: Span, b: Span) -> Span {
+    Span { from: std.num.min<u64>(a.from, b.from), to: std.num.max<u64>(a.to, b.to) }
+}
+
+@inline(always)
+priv fn holds(s: Span, i: u64) -> bool { i >= s.from && i < s.to }
+
+/// The columns each output column is made from, which also moves the samples to its range.
+pub struct Across { h: Weights, gain: i32, bias: i32 }
+
+/// Resamples one plane. Rows are blended once, whichever ranges the outputs need.
+pub struct Plane {
+    n: u64,
+    /// How far the resize still shrinks these samples, on the axis that shrinks least.
+    shrink: f64,
+    stride: u64,
+    in_w: u64,
+    in_h: u64,
+    out_w: u64,
+    out_h: u64,
+    /// The distance between outputs, in these samples.
+    step_w: f64,
+    step_h: f64,
+    v: Weights,
+    /// The input samples that reach the output. A crop leaves the others unread.
+    cols: Span,
+    rows: Span,
+    wide: Vec<i16>,
+    ring: Vec<i16>,
+    ring_stride: u64,
+    next_in: u64,
+    next_out: u64,
+    /// One for each range, and the finished samples in it.
+    across: Vec<Across>,
+    outputs: Vec<Vec<u8>>,
+    /// Every row, for a crop whose place is not known yet. Empty otherwise.
+    kept: Vec<u8>,
+}
+
+/// The part of the output one plane covers, in its own samples. `phase` is in output samples, and means nothing
+/// yet when `open`.
+@derive(Copy)
+pub struct Target { pad: u64, w: u32, h: u32, step_w: f64, step_h: f64, phase_x: f64, phase_y: f64, open: bool }
+
+/// The box to fit an upright image in, enlarging it only for `enlarge`. `cover` fills the box and crops what
+/// sticks out. A smaller image then gives a smaller box of the same shape. The crop is centred on the point
+/// `x`, `y` of the upright image, from 0 to 1 across and down, or as near as the image's edges allow. When `open`,
+/// that point is found only once the image is decoded. Nothing but the crop's place depends on it. Only `area` of the
+/// image is used, as if the rest had been cut off first, and `x` and `y` are then points of the area.
+@derive(Copy)
+pub struct Fit { width: u32, height: u32, cover: bool, x: f64, y: f64, open: bool, area: Area, enlarge: bool }
+
+/// Part of an upright image, from 0 to 1 across and down.
+@derive(Copy)
+pub struct Area { left: f64, top: f64, width: f64, height: f64 }
+
+pub const WHOLE: Area = Area { left: 0.0, top: 0.0, width: 1.0, height: 1.0 }
+
+/// The output size before turning upright, and the source pixels it shows: from `left` and `top`,
+/// `step_w` and `step_h` for each output pixel.
+@derive(Copy)
+pub struct Placement { w: u32, h: u32, step_w: f64, step_h: f64, left: f64, top: f64 }
+
+/// `v * to / from`, rounded and at least 1.
+priv fn scaled(v: u32, to: u32, from: u32) -> u32 {
+    std.num.max<u32>(1, ((v.to_u64() * to.to_u64() + from.to_u64() / 2) / from.to_u64()).to_u32())
+}
+
+/// The first source pixel to show of `shown` out of `length`, centred on `focus`.
+priv fn crop_start(length: f64, shown: f64, focus: f64) -> f64 {
+    let room = length - shown
+    let start = room / 2.0 + (focus - 0.5) * length
+    if start < 0.0 || room < 0.0 { 0.0 } else if start > room { room } else { start }
+}
+
+/// The whole pixels of `length` that a part from `from`, `share` of it long, touches: the first, and how many.
+/// Rounding errors in the two do not add a pixel.
+priv fn part_of(length: u32, from: f64, share: f64) -> (u32, u32) {
+    let first = std.num.min<u32>(length - 1, std.f64.floor(std.num.max<f64>(0.0, from) * length.to_f64() + 0.000001).to_u32())
+    let end = std.num.min<u32>(length, std.f64.ceil((from + share) * length.to_f64() - 0.000001).to_u32())
+    (first, if end > first { end - first } else { 1 })
+}
+
+/// Where a `w` x `h` image with EXIF orientation `o` goes in `fit`.
+pub fn place(w: u32, h: u32, fit: Fit, o: u32) -> Placement {
+    // Which ways the image is stored turned over, across and down.
+    let mirrored = o == 2 || o == 3 || o == 7 || o == 8
+    let flipped = o == 3 || o == 4 || o == 6 || o == 7
+    // The area, as stored.
+    let a = fit.area
+    if o >= 5 { a = Area { left: a.top, top: a.left, width: a.height, height: a.width } }
+    let (first_x, used_w) = part_of(w, if mirrored { 1.0 - a.left - a.width } else { a.left }, a.width)
+    let (first_y, used_h) = part_of(h, if flipped { 1.0 - a.top - a.height } else { a.top }, a.height)
+    let at = place_whole(used_w, used_h, fit, o, mirrored, flipped)
+    at.left += first_x.to_f64()
+    at.top += first_y.to_f64()
+    // At full size, an even start leaves luma and halved chroma on whole samples, so nothing blurs.
+    if at.step_w == 1.0 && at.step_h == 1.0 { at.left = std.f64.floor(at.left / 2.0) * 2.0; at.top = std.f64.floor(at.top / 2.0) * 2.0 }
+    at
+}
+
+priv fn place_whole(w: u32, h: u32, fit: Fit, o: u32, mirrored: bool, flipped: bool) -> Placement {
+    let bw = if o >= 5 { fit.height } else { fit.width }
+    let bh = if o >= 5 { fit.width } else { fit.height }
+    let tw = w
+    let th = h
+    // Relative to the box, is the image at least as wide as it is tall?
+    let wide = w.to_u64() * bh.to_u64() >= h.to_u64() * bw.to_u64()
+    if !fit.cover {
+        if wide && (w > bw || fit.enlarge) { tw = bw; th = scaled(h, bw, w) }
+        else if !wide && (h > bh || fit.enlarge) { th = bh; tw = scaled(w, bh, h) }
+        return Placement { w: tw, h: th, step_w: w.to_f64() / tw.to_f64(), step_h: h.to_f64() / th.to_f64(), left: 0.0, top: 0.0 }
+    }
+    if fit.enlarge || (w >= bw && h >= bh) { tw = bw; th = bh }
+    else if wide { tw = std.num.min<u32>(w, scaled(bw, h, bh)) }
+    else { th = std.num.min<u32>(h, scaled(bh, w, bw)) }
+    let sx = w.to_f64() / tw.to_f64()
+    let sy = h.to_f64() / th.to_f64()
+    let step = if sx < sy { sx } else { sy }
+    // The point to centre on, as stored.
+    let across = if o >= 5 { fit.y } else { fit.x }
+    let down = if o >= 5 { fit.x } else { fit.y }
+    if mirrored { across = 1.0 - across }
+    if flipped { down = 1.0 - down }
+    let left = crop_start(w.to_f64(), tw.to_f64() * step, across)
+    let top = crop_start(h.to_f64(), th.to_f64() * step, down)
+    Placement { w: tw, h: th, step_w: step, step_h: step, left, top }
+}
+
+/// The luma and chroma targets for a `w` x `h` image placed in `fit`, with 4:2:0 output.
+pub fn targets(w: u32, h: u32, fit: Fit, o: u32) -> (Target, Target) {
+    let at = place(w, h, fit, o)
+    let tw = at.w
+    let th = at.h
+    let x = at.left / at.step_w
+    let y = at.top / at.step_h
+    // Chroma pairs start at the output's top left, which a flip moves to the far edge.
+    let px: f64 = if tw % 2 == 1 && (o == 2 || o == 3 || o == 7 || o == 8) { -0.5 } else { 0.0 }
+    let py: f64 = if th % 2 == 1 && (o == 3 || o == 4 || o == 6 || o == 7) { -0.5 } else { 0.0 }
+    (Target { pad: 16, w: tw, h: th, step_w: at.step_w, step_h: at.step_h, phase_x: x, phase_y: y, open: fit.open },
+        Target { pad: 8, w: (tw + 1) / 2, h: (th + 1) / 2, step_w: at.step_w * 2.0, step_h: at.step_h * 2.0, phase_x: x / 2.0 + px, phase_y: y / 2.0 + py, open: fit.open })
+}
+
+@overflow(wrap)
+priv fn plane_for(c: Component, meta: Metadata, t: Target, margin: u32, levels: [Levels]) -> Plane {
+    // Component samples per output sample at full scale.
+    let fx = t.step_w * c.h.to_f64() / meta.max_h.to_f64()
+    let fy = t.step_h * c.v.to_f64() / meta.max_v.to_f64()
+    plane(ceil_div(meta.w * c.h, meta.max_h), ceil_div(meta.h * c.v, meta.max_v), c.alloc_x,
+        Target { step_w: fx, step_h: fy, ..t }, margin, levels)
+}
+
+@overflow(wrap)
+priv fn reduction(sx: f64, sy: f64, margin: u32) -> u64 {
+    let tight = if sx < sy { sx } else { sy }
+    let n: u64 = 8
+    while n > 1 && tight * (n / 2).to_f64() / 8.0 * 100.0 >= margin.to_f64() { n = n / 2 }
+    n
+}
+
+/// A plane of `w` x `h` samples, with an output for each of `levels`. It takes rows at `n` samples per 8. `margin` is in percent: 200 keeps at least twice the output size after that.
+@overflow(wrap)
+pub fn plane(w: u32, h: u32, blocks_x: u32, t: Target, margin: u32, levels: [Levels]) -> Plane {
+    let n = reduction(t.step_w, t.step_h, margin)
+    let k = n.to_f64() / 8.0
+    let shrink = (if t.step_w < t.step_h { t.step_w } else { t.step_h }) * k
+    let in_w = (w.to_u64() * n + 7) / 8
+    let in_h = (h.to_u64() * n + 7) / 8
+    let out_w = t.w.to_u64()
+    let out_h = t.h.to_u64()
+    let stride = (blocks_x.to_u64() * n + 31) / 16 * 16
+    // Emit complete encoder blocks so upright pictures can borrow these planes.
+    let ring_stride = (out_w + t.pad - 1) / t.pad * t.pad
+    let padded_h = (out_h + t.pad - 1) / t.pad * t.pad
+    let across: Vec<Across> = []
+    let outputs: Vec<Vec<u8>> = []
+    for l in levels {
+        across.push(Across { h: Weights { taps: 0, start: [], w: [] }, gain: l.gain, bias: l.bias })
+        outputs.push(Vec.filled(ring_stride * padded_h, 0))
+    }
+    let p = Plane {
+        n, shrink, stride, in_w, in_h, out_w, out_h, step_w: t.step_w * k, step_h: t.step_h * k,
+        v: Weights { taps: 0, start: [], w: [] }, cols: Span { from: 0, to: in_w }, rows: Span { from: 0, to: in_h },
+        wide: [], ring: [], ring_stride, next_in: 0, next_out: 0, across: move across, outputs: move outputs, kept: [],
+    }
+    if t.open { p.kept = Vec.filled(stride * in_h, 0) } else { aim(mut p, t) }
+    p
+}
+
+/// Sets which samples the outputs are made from.
+priv fn aim(mut p: Plane, t: Target) {
+    p.v = weights(p.in_h, p.out_h, p.step_h, t.phase_y, 2, 16384)
+    for a in mut p.across { a.h = weights(p.in_w, p.out_w, p.step_w, t.phase_x, 8, a.gain) }
+    p.cols = span_of(p.across[0].h, p.in_w)
+    p.rows = span_of(p.v, p.in_h)
+    p.ring = Vec.filled<i16>(p.stride * p.v.taps, 0)
+    p.wide = Vec.filled<i16>(p.stride + p.across[0].h.taps + 16, 0)
+}
+
+/// Resamples the rows a plane kept, now that its crop's place is known.
+priv fn resample_kept(mut p: Plane, t: Target) {
+    let kept = std.mem.take(mut p.kept)
+    let rows = p.next_in
+    p.next_in = 0
+    aim(mut p, t)
+    push_rows(mut p, kept, rows)
+}
+
+/// About how much the planes for `order` keep until its crop has a place. Only JPEG files give planes that are
+/// shrunk to under twice the output size.
+pub fn kept_bytes(w: u32, h: u32, has_alpha: bool, from_jpeg: bool, order: view Order) -> u64 {
+    if !order.fit.open { return 0 }
+    let at = place(w, h, order.fit, order.orientation)
+    let margin = if from_jpeg { order.margin } else { std.num.max<u32>(200, order.margin) }
+    let luma = kept_samples(w, h, reduction(at.step_w, at.step_h, margin))
+    let chroma = kept_samples(w, h, reduction(at.step_w * 2.0, at.step_h * 2.0, margin))
+    let alpha: u64 = if has_alpha { luma } else { 0 }
+    let total: u64 = 0
+    // PNG output from a file without loss gets planes of its own, all at full resolution.
+    if order.only(false).jobs.len() > 0 || from_jpeg { total += luma + chroma * 2 + alpha }
+    if order.only(true).jobs.len() > 0 && !from_jpeg { total += luma * 3 + alpha }
+    total
+}
+
+priv fn kept_samples(w: u32, h: u32, n: u64) -> u64 { ((w.to_u64() * n + 7) / 8) * ((h.to_u64() * n + 7) / 8) }
+
+/// Weighted sum of `taps` rows from the ring over the columns `cols`, kept with six fraction bits.
+@overflow(wrap)
+priv fn blend_rows(ring: [i16], stride: u64, taps: u64, first: u64, w: [i16], cols: Span, mut dst: [i16]) {
+    // Turn the weights to match the ring, so rows are read in memory order.
+    let pairs: Vec<simd<i16, 16>> = []
+    let t: u64 = 0
+    while t < taps {
+        let p = w[(t + taps - first % taps) % taps]
+        let q = w[(t + 1 + taps - first % taps) % taps]
+        pairs.push(std.simd.i16x16.from_array([p, q, p, q, p, q, p, q, p, q, p, q, p, q, p, q]))
+        t += 2
+    }
+    let low = std.simd.u32x8.splat(0xffff)
+    let half = std.simd.u32x8.splat(16)
+    let x = cols.from / 16 * 16
+    while x < cols.to {
+        // Even and odd columns apart: masks and shifts pair up two rows without any shuffles.
+        let even = lanes8(128); let odd = lanes8(128)
+        let at = x
+        for k in pairs {
+            let a = words8(std.simd.i16x16.load_slice(ring, at))
+            let b = words8(std.simd.i16x16.load_slice(ring, at + stride))
+            even = even + std.simd.i16x16.madd(halves16((a & low) | (b << half)), k)
+            odd = odd + std.simd.i16x16.madd(halves16((a >> half) | (b & ~low)), k)
+            at += stride * 2
+        }
+        let t = [0u8; 64]
+        std.simd.i32x8.store(even >> lanes8(8), mut t, 0)
+        std.simd.i32x8.store(odd >> lanes8(8), mut t, 32)
+        let mixed = (std.simd.u32x8.load(t, 0) & low) | (std.simd.u32x8.load(t, 32) << half)
+        std.simd.i16x16.store_slice(halves16(mixed), mut dst, x)
+        x += 16
+    }
+}
+
+@inline(always)
+priv fn words8(v: simd<i16, 16>) -> simd<u32, 8> {
+    let t = [0u8; 32]
+    std.simd.i16x16.store(v, mut t, 0)
+    std.simd.u32x8.load(t, 0)
+}
+
+@inline(always)
+priv fn halves16(v: simd<u32, 8>) -> simd<i16, 16> {
+    let t = [0u8; 32]
+    std.simd.u32x8.store(v, mut t, 0)
+    std.simd.i16x16.load(t, 0)
+}
+
+/// Sums of the samples from `start[i]` on times the weights of sample `i`, in four parts.
+@inline(always)
+@overflow(wrap)
+priv fn weigh(from: [i16], w: [i16], start: [u32], taps: u64, i: u64) -> simd<i32, 4> {
+    let s = start[i].to_u64()
+    let ws = w[i * taps..i * taps + taps]
+    let xs = from[s..s + taps]
+    let acc = lanes(0)
+    let t: u64 = 0
+    while t + 8 <= taps {
+        acc = acc + std.simd.i16x8.madd(std.simd.i16x8.load_slice(xs, t), std.simd.i16x8.load_slice(ws, t))
+        t += 8
+    }
+    acc
+}
+
+/// The sums of neighbours in `a` and then in `b`.
+@inline(always)
+@overflow(wrap)
+priv fn add_pairs(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i32, 4> {
+    let p = a.to_array(); let q = b.to_array()
+    std.simd.i32x4.from_array([p[0], p[2], q[0], q[2]]) + std.simd.i32x4.from_array([p[1], p[3], q[1], q[3]])
+}
+
+@overflow(wrap)
+priv fn squeeze_row(from: [i16], w: [i16], start: [u32], taps: u64, bias: i32, mut dst: [u8]) {
+    let i: u64 = 0
+    while i + 4 <= start.len() {
+        let ab = add_pairs(weigh(from, w, start, taps, i), weigh(from, w, start, taps, i + 1))
+        let cd = add_pairs(weigh(from, w, start, taps, i + 2), weigh(from, w, start, taps, i + 3))
+        let four = [0u8; 16]
+        std.simd.i32x4.store(image.clip4((add_pairs(ab, cd) + lanes(bias)) >> lanes(20)), mut four, 0)
+        std.bytes.store_u32_le_slice(mut dst, i, image.pick4(four, 0x0c08_0400))
+        i += 4
+    }
+    while i < start.len() {
+        dst[i] = clamp((std.simd.i32x4.reduce_add(weigh(from, w, start, taps, i)) + bias) >> 20)
+        i += 1
+    }
+}
+
+/// Takes the first `rows` rows of `stripe`, `p.stride` apart, and emits every output row now complete.
+@overflow(wrap)
+pub fn push_rows(mut p: Plane, stripe: [u8], rows: u64) {
+    if p.kept.len() > 0 {
+        let count = std.num.min<u64>(rows, p.in_h - p.next_in)
+        std.buf.copy_from_slice(mut p.kept.items, p.next_in * p.stride, stripe, 0, count * p.stride)
+        p.next_in += count
+        return
+    }
+    for y in 0..rows {
+        if p.next_in >= p.in_h || p.next_out >= p.out_h { return }
+        let slot = (p.next_in % p.v.taps) * p.stride
+        let src = stripe[y * p.stride..y * p.stride + p.stride]
+        let row = p.ring.slice_mut(slot, slot + p.stride)
+        let x: u64 = 0
+        while x + 16 <= p.stride {
+            std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load(src, x)), mut row, x)
+            x += 16
+        }
+        p.next_in = p.next_in + 1
+        while p.next_out < p.out_h {
+            let first = p.v.start[p.next_out].to_u64()
+            if first + p.v.taps > p.next_in && p.next_in < p.in_h { break }
+            let wide = p.wide.slice_mut(0, p.wide.len())
+            blend_rows(p.ring.view_of(), p.stride, p.v.taps, first, p.v.w[p.next_out * p.v.taps..p.next_out * p.v.taps + p.v.taps], p.cols, mut wide)
+            let at = p.next_out * p.ring_stride
+            p.next_out = p.next_out + 1
+            for i in 0..p.across.len() {
+                let end = p.outputs[i].len()
+                let out = p.outputs[i].slice_mut(at, at + p.ring_stride)
+                let a = p.across[i]
+                squeeze_row(p.wide.view_of(), a.h.w.view_of(), a.h.start.view_of(), a.h.taps, a.bias, mut out)
+                let edge = out[p.out_w - 1]
+                for x in p.out_w..p.ring_stride { out[x] = edge }
+                if p.next_out == p.out_h {
+                    let dst = p.outputs[i].slice_mut(at, end)
+                    for i in p.ring_stride..dst.len() { dst[i] = dst[i - p.ring_stride] }
+                }
+            }
+        }
+    }
+}
+
+/// Where the first upright sample lies in a `w` x `h` picture with rows `s` apart and EXIF
+/// orientation `o`, and the steps to the next one along and the next one down.
+pub fn upright_steps(w: u64, h: u64, s: i64, o: u32) -> (i64, i64, i64) {
+    let xl = (w - 1).to_i64()
+    let yl = (h - 1).to_i64()
+    match o {
+        2 => (xl, -1i64, s),
+        3 => (yl * s + xl, -1i64, -s),
+        4 => (yl * s, 1i64, -s),
+        5 => (0i64, s, 1i64),
+        6 => (yl * s, -s, 1i64),
+        7 => (yl * s + xl, -s, -1i64),
+        8 => (xl, s, -1i64),
+        _ => (0i64, 1i64, s),
+    }
+}
+
+/// Copies output `which` of a plane upright for EXIF orientation `o`, padded to whole blocks for the encoder.
+@overflow(wrap)
+priv fn upright_plane(p: view Plane, which: u64, o: u32, pad: u64) -> (Vec<u8>, u64) {
+    let w = p.out_w
+    let h = p.out_h
+    let ow = if o >= 5 { h } else { w }
+    let oh = if o >= 5 { w } else { h }
+    let stride = (ow + pad - 1) / pad * pad
+    let rows = (oh + pad - 1) / pad * pad
+    let out: Vec<u8> = Vec.filled(stride * rows, 0)
+    let src: [u8] = p.outputs[which]
+    let dst = out.slice_mut(0, stride * rows)
+    let (base, dx, dy) = upright_steps(w, h, p.ring_stride.to_i64(), o)
+    for y in 0..rows {
+        let sy = if y < oh { y } else { oh - 1 }
+        let at = base + dy * sy.to_i64()
+        let row = y * stride
+        for x in 0..ow { dst[row + x] = src[at.to_u64()]; at += dx }
+        let edge = dst[row + ow - 1]
+        for x in ow..stride { dst[row + x] = edge }
+    }
+    (move out, stride)
+}
+
+@inline
+@overflow(wrap)
+priv fn tile_plane(p: [u8], stride: u64, at: u64, mut block: [i32; 64]) {
+    for y in 0..8u64 {
+        std.simd.i32x8.store_slice(image.expand8(p, at + y * stride) - lanes8(128), mut block, y * 8)
+    }
+}
+
+/// The codes for luma DC and AC and chroma DC and AC, fitted to the picture. Counting every block would mean
+/// coding it twice, so larger pictures count one macroblock in eight, each row starting further along.
+@overflow(wrap)
+priv fn picture_codes(mw: u64, mh: u64, y: [u8], ys: u64, cb: [u8], cr: [u8], cs: u64, yq: view Quantizer, cq: view Quantizer, positions: view [u64; 2048]) -> [HuffCode; 4] {
+    let step: u64 = if mw * mh < 512 { 1 } else { 8 }
+    let luma = Seen { dc: [0; 256], ac: [0; 256] }
+    let chroma = Seen { dc: [0; 256], ac: [0; 256] }
+    let block = [0i32; 64]
+    let ws = [0i16; 256]
+    let preds = [0i32; 3]
+    for my in 0..mh {
+        let mx = my * 3 % step
+        while mx < mw {
+            for i in 0..4u64 {
+                tile_plane(y, ys, (my * 16 + (i >> 1) * 8) * ys + mx * 16 + (i & 1) * 8, mut block)
+                preds[0] = count_block(fdct_quant(block, mut ws, yq, positions), ws, preds[0], mut luma)
+            }
+            for c in 1..3u64 {
+                tile_plane(if c == 1 { cb } else { cr }, cs, my * 8 * cs + mx * 8, mut block)
+                preds[c] = count_block(fdct_quant(block, mut ws, cq, positions), ws, preds[c], mut chroma)
+            }
+            mx += step
+        }
+    }
+    let all = step == 1
+    [fitted_code(luma.dc, DEFAULT_DC_LUMA_COUNTS[0..17], DEFAULT_DC_SYMBOLS[0..12], all), fitted_code(luma.ac, DEFAULT_AC_LUMA_COUNTS[0..17], DEFAULT_AC_LUMA_SYMBOLS[0..162], all),
+        fitted_code(chroma.dc, DEFAULT_DC_CHROMA_COUNTS[0..17], DEFAULT_DC_SYMBOLS[0..12], all), fitted_code(chroma.ac, DEFAULT_AC_CHROMA_COUNTS[0..17], DEFAULT_AC_CHROMA_SYMBOLS[0..162], all)]
+}
+
+/// Baseline 4:2:0 from padded planes. `extra` goes in verbatim after the JFIF header.
+@overflow(wrap)
+priv fn encode_planes(w: u32, h: u32, y: [u8], ys: u64, cb: [u8], cr: [u8], cs: u64, quality: u32, extra: [u8]) -> Vec<u8> {
+    let luma = scaled_quant(LUMA_QUANT, quality)
+    let chroma = scaled_quant(CHROMA_QUANT, quality)
+    let yq = quantizer(luma)
+    let cq = quantizer(chroma)
+    let positions = [0u64; 2048]
+    init_ac_positions(mut positions)
+    let mw = ceil_div(w, 16).to_u64()
+    let mh = ceil_div(h, 16).to_u64()
+    let codes = picture_codes(mw, mh, y, ys, cb, cr, cs, yq, cq, positions)
+    let out: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() / 4 + 4096 + extra.len())
+    emit_header(mut out, w, h, luma, chroma, codes, extra)
+    let writer = BitWriter { bytes: move out, buffer: 0, count: 0, stage: [0u8; 16392], pos: 0 }
+    let enc0 = huff_enc(codes[0], codes[1])
+    let enc1 = huff_enc(codes[2], codes[3])
+    let block = [0i32; 64]
+    let ws = [0i16; 256]
+    let preds = [0i32; 3]
+    let bs = BitState { buffer: 0, count: 0, pos: 0 }
+    for my in 0..mh {
+        for mx in 0..mw {
+            if bs.pos >= 13312 { writer.pos = bs.pos; flush_stage(mut writer); bs.pos = 0 }
+            for i in 0..4u64 {
+                tile_plane(y, ys, (my * 16 + (i >> 1) * 8) * ys + mx * 16 + (i & 1) * 8, mut block)
+                let a = fdct_quant(block, mut ws, yq, positions)
+                preds[0] = encode_block(mut writer.stage, mut bs, a, ws, preds[0], enc0)
+            }
+            let at = my * 8 * cs + mx * 8
+            tile_plane(cb, cs, at, mut block)
+            let u = fdct_quant(block, mut ws, cq, positions)
+            preds[1] = encode_block(mut writer.stage, mut bs, u, ws, preds[1], enc1)
+            tile_plane(cr, cs, at, mut block)
+            let v = fdct_quant(block, mut ws, cq, positions)
+            preds[2] = encode_block(mut writer.stage, mut bs, v, ws, preds[2], enc1)
+        }
+    }
+    writer.buffer = bs.buffer; writer.count = bs.count; writer.pos = bs.pos
+    finish_bits(mut writer)
+    push16(mut writer.bytes, 0xffd9)
+    writer.bytes
+}
+
+/// Where each zigzag index lands for an `n`-point transform, and the last index needed.
+priv fn slots_for(n: u64) -> ([u8; 64], u32) {
+    let slots = [64u8; 64]
+    let last: u32 = 0
+    for k in 0..64u32 {
+        let z = ZIGZAG[k].to_u64()
+        let col = z & 7
+        let row = z >> 3
+        if col < n && row < n { slots[k] = (row * n + col).to_u8(); last = k }
+    }
+    (slots, last)
+}
+
+priv fn zigzag_quant(q: [u16; 64]) -> [i32; 64] {
+    let out = [0i32; 64]
+    for k in 0..64u32 { out[k] = q[ZIGZAG[k]].to_i32() }
+    out
+}
+
+/// `Preview` is a small RGB image to analyse.
+@derive(Copy, Eq)
+pub enum Format { Jpeg, Webp, Png, Preview }
+
+/// One file to write, and its place in the results.
+@derive(Copy)
+pub struct Job { slot: u64, format: Format, quality: u32 }
+
+/// Files that show the same pixels, and so share everything up to their encoders.
+pub struct Order { fit: Fit, margin: u32, orientation: u32, jobs: Vec<Job> }
+
+/// The order with only its PNG files, or only its others.
+pub fn Order.only(o: Order, png: bool) -> Order {
+    Order { fit: o.fit, margin: o.margin, orientation: o.orientation, jobs: [job for job in o.jobs if (job.format == .Png) == png] }
+}
+
+/// The source's colour profile, as JPEG segments and whole, for the other formats.
+pub struct Profile { segments: Vec<u8>, whole: Vec<u8> }
+
+/// Finished planes for an order. `direct` ones hold RGB, not YCbCr, and `mixed` ones are on white where the picture
+/// is not opaque.
+pub struct Picture { planes: Vec<Plane>, order: Order, direct: bool, mixed: bool, profile: Profile }
+
+/// What a decode gives: the files by slot, and the pictures whose crop still needs a place.
+pub struct Made { files: Vec<Vec<u8>>, open: Vec<Picture> }
+
+/// A row of blocks of one component, at `n` samples a side.
+priv struct Stripe { n: u64, stride: u64, samples: Vec<u8> }
+
+/// A stripe for each block size that the planes of component `c` take, smallest first.
+priv fn stripes_for(sets: [Vec<Plane>], c: u64, blocks_v: u64) -> Vec<Stripe> {
+    let stripes: Vec<Stripe> = []
+    for n in [1u64, 2, 4, 8] {
+        for set in sets {
+            if set[c].n != n { continue }
+            let stride = set[c].stride
+            stripes.push(Stripe { n, stride, samples: Vec.filled(stride * blocks_v * n, 0) })
+            break
+        }
+    }
+    stripes
+}
+
+/// Transforms block `x`, `y` of a stripe with smaller blocks than the coefficients, which are laid out `wide` a side.
+@overflow(wrap)
+priv fn emit_smaller(c: view [i32; 128], wide: u64, top: u32, mut s: Stripe, x: u64, y: u64) {
+    let low = [0i32; 128]
+    if top == 0 || s.n == 1 { low[0] = c[0] }
+    else { for v in 0..s.n { for u in 0..s.n { low[v * s.n + u] = c[v * wide + u] } } }
+    let out = s.samples.view_of_mut()
+    emit_block(mut low, s.n, top, mut out, y * s.n * s.stride + x * s.n, s.stride)
+}
+
+/// Decodes a baseline scan straight into the planes of every set.
+@overflow(wrap)
+priv fn stream_scan(data: [u8], start: u64, frame: view Frame, scan: view Scan, mut sets: Vec<Vec<Plane>>) fails { image.Error } {
+    let bits = scan_bits(data, start, unit_blocks(scan, frame.components))
+    let count = scan.components.len()
+    let dcs: Vec<FastTable> = []
+    let acs: Vec<FastTable> = []
+    let quants = [[0i32; 64]; 3]
+    let slots = [[0u8; 64]; 3]
+    let lasts = [0u32; 3]
+    // Each component's coefficients are laid out for its largest blocks. Usually no output needs smaller ones.
+    let largest: Vec<Stripe> = []
+    let smaller: Vec<Vec<Stripe>> = []
+    // The blocks that reach any output.
+    let cols: Vec<Span> = []
+    let rows: Vec<Span> = []
+    let single = count == 1
+    for i in 0..count {
+        let sc = scan.components[i]
+        dcs.push(fast_table(frame.tables.dc[sc.dc], true))
+        acs.push(fast_table(frame.tables.ac[sc.ac], false))
+        quants[i] = zigzag_quant(frame.components[i].quant)
+        let stripes = stripes_for(sets, i, if single { 1 } else { frame.components[i].v.to_u64() })
+        let .Ok(top) = try stripes.pop() else { fail image.Error.Malformed }
+        let across = blocks_of(sets[0][i].cols, sets[0][i].n)
+        let down = blocks_of(sets[0][i].rows, sets[0][i].n)
+        for set in sets {
+            across = join(across, blocks_of(set[i].cols, set[i].n))
+            down = join(down, blocks_of(set[i].rows, set[i].n))
+        }
+        cols.push(across)
+        rows.push(down)
+        let (s, l) = slots_for(top.n)
+        largest.push(move top)
+        smaller.push(move stripes)
+        slots[i] = s
+        lasts[i] = l
+    }
+    let mcu_x = ceil_div(frame.meta.w, if single { 8 } else { frame.meta.max_h * 8 }).to_u64()
+    let mcu_y = ceil_div(frame.meta.h, if single { 8 } else { frame.meta.max_v * 8 }).to_u64()
+    let interval = frame.meta.restart_interval.to_u64()
+    let left = if interval == 0 { mcu_x * mcu_y + 1 } else { interval }
+    let segment: u64 = 0
+    let preds = [0i32; 3]
+    let coeffs = [0i32; 128]
+    let p: u64 = 0
+    for my in 0..mcu_y {
+        for mx in 0..mcu_x {
+            if left == 0 {
+                left = interval
+                preds = [0; 3]
+                let .Some(from) = bits.restart(data, segment) else { fail image.Error.Malformed }
+                p = from
+                segment += 1
+            }
+            left -= 1
+            if p >= bits.limit { p = bits.refill(data, p) }
+            let piece = bits.view()
+            for i in 0..count {
+                let n = largest[i].n
+                let stride = largest[i].stride
+                let bh = if single { 1 } else { frame.components[i].h.to_u64() }
+                let bv = if single { 1 } else { frame.components[i].v.to_u64() }
+                let dst = largest[i].samples.view_of_mut()
+                for by in 0..bv {
+                    let row_used = holds(rows[i], my * bv + by)
+                    for bx in 0..bh {
+                        let used = row_used && holds(cols[i], mx * bh + bx)
+                        let (q, dc, top) = thumb_block(piece, p, dcs[i], acs[i], quants[i], slots[i], if used { lasts[i] } else { 0 }, preds[i], mut coeffs)
+                        p = q
+                        preds[i] = dc
+                        if used {
+                            for stripe in mut smaller[i] { emit_smaller(coeffs, n, top, mut stripe, mx * bh + bx, by) }
+                            emit_block(mut coeffs, n, top, mut dst, by * n * stride + (mx * bh + bx) * n, stride)
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..count {
+            let bv = if single { 1 } else { frame.components[i].v.to_u64() }
+            for set in mut sets {
+                if set[i].n == largest[i].n { push_rows(mut set[i], largest[i].samples, set[i].n * bv); continue }
+                for stripe in smaller[i] {
+                    if set[i].n == stripe.n { push_rows(mut set[i], stripe.samples, stripe.n * bv) }
+                }
+            }
+        }
+        // Tail lookahead is padded, but consumed bits must belong to the scan.
+        if bits.ended && p > bits.len * 8 { fail image.Error.Malformed }
+    }
+}
+
+priv fn plain_ycc(frame: view Frame, channels: u8) -> bool {
+    channels == 1 || (channels == 3 && !frame.meta.is_rgb())
+}
+
+/// Writes every file in `orders`, or answers false for the rare layouts (CMYK, RGB, split baseline scans)
+/// that need the general decoder. Kept apart from its caller, because WebAssembly engines compile smaller functions better.
+@inline(never)
+pub fn thumbnails(data: [u8], caps: image.Caps, orders: [Order], profile: view Profile, mut made: Made) -> bool fails { image.Error } {
+    let (header, frame) = read_frame(data, caps)?
+    if !plain_ycc(frame, header.channels) { return false }
+    let meta = frame.meta
+    if header.channels == 1 { frame.components[0].h = 1; frame.components[0].v = 1; frame.meta.max_h = 1; frame.meta.max_v = 1; meta = frame.meta }
+    layout_components(meta, mut frame.components)
+    let sets = [output_planes(meta, frame.components, order) for order in orders]
+    if meta.progressive {
+        let decoded = read_coefficients(data, mut frame, caps, sets)?
+        for i in 0..sets.len() { render_coefficients(frame, decoded, i, mut sets[i]) }
+    } else {
+        let scan = first_scan(data, mut frame, caps)?
+        if scan.components.len() != frame.components.len() { return false }
+        for i in 0..scan.components.len() { if scan.components[i].index.to_u64() != i { return false } }
+        for sc in scan.components { latch_table(mut frame.components[sc.index], frame.tables.quants, frame.tables.quant_present)? }
+        default_huffman(mut frame.tables.dc, mut frame.tables.ac)
+        let start = frame.cursor.at
+        stream_scan(data, start, frame, scan, mut sets)?
+    }
+    let i: u64 = 0
+    for planes in move sets { finish(move planes, orders[i], false, true, profile, mut made); i += 1 }
+    true
+}
+
+/// Turns finished planes upright and writes an order's files from them. One plane is greyscale, and a fourth is
+/// alpha, which JPEG output leaves out.
+pub fn finish(move planes: Vec<Plane>, order: view Order, direct: bool, mixed: bool, profile: view Profile, mut made: Made) {
+    let picture = Picture { planes: move planes, order: order.to_owned(), direct, mixed, profile: profile.to_owned() }
+    if order.fit.open { made.open.push(move picture) } else { write_files(picture, mut made.files) }
+}
+
+/// Crops a `w` x `h` picture around the point `x`, `y`, now that it is known, and writes its files.
+pub fn finish_at(move picture: Picture, w: u32, h: u32, x: f64, y: f64, mut files: Vec<Vec<u8>>) {
+    let (luma, chroma) = targets(w, h, Fit { x, y, open: false, ..picture.order.fit }, picture.order.orientation)
+    for i in 0..picture.planes.len() {
+        resample_kept(mut picture.planes[i], if !picture.direct && (i == 1 || i == 2) { chroma } else { luma })
+    }
+    write_files(picture, mut files)
+}
+
+priv fn write_files(picture: view Picture, mut files: Vec<Vec<u8>>) {
+    for job in picture.order.jobs { files[job.slot] = write_file(picture, job) }
+}
+
+priv fn write_file(picture: view Picture, job: Job) -> Vec<u8> {
+    let planes: [Plane] = picture.planes
+    let o = picture.order.orientation
+    let profile = picture.profile
+    let tw = planes[0].out_w.to_u32()
+    let th = planes[0].out_h.to_u32()
+    if job.format == .Png { return png_output(planes, o, picture.direct, picture.mixed, profile.whole) }
+    if job.format == .Preview { return preview_rgb(planes, o) }
+    let webp = job.format == .Webp
+    let which: u64 = if webp { planes[0].outputs.len() - 1 } else { 0 }
+    if o == 1 && planes.len() >= 3 {
+        let ys = planes[0].ring_stride
+        let cs = planes[1].ring_stride
+        let y: [u8] = planes[0].outputs[which]
+        let cb: [u8] = planes[1].outputs[which]
+        let cr: [u8] = planes[2].outputs[which]
+        if webp {
+            if planes.len() > 3 { return image.webp_photo(tw, th, y, ys, cb, cr, cs, planes[3].outputs[0], job.quality, profile.whole) }
+            return image.webp_photo(tw, th, y, ys, cb, cr, cs, [], job.quality, profile.whole)
+        }
+        return encode_planes(tw, th, y, ys, cb, cr, cs, job.quality, profile.segments)
+    }
+    let (y, ys) = upright_plane(planes[0], which, o, 16)
+    let ow = if o >= 5 { th } else { tw }
+    let oh = if o >= 5 { tw } else { th }
+    if planes.len() == 1 {
+        let cs = ys / 2
+        // The output has three channels, so a grey profile would no longer describe it.
+        let grey: Vec<u8> = Vec.filled(cs * (y.len() / ys / 2), 128)
+        if webp { return image.webp_photo(ow, oh, y, ys, grey, grey, cs, [], job.quality, []) }
+        return encode_planes(ow, oh, y, ys, grey, grey, cs, job.quality, [])
+    }
+    let (cb, cs) = upright_plane(planes[1], which, o, 8)
+    let (cr, _) = upright_plane(planes[2], which, o, 8)
+    if webp {
+        let alpha: Vec<u8> = []
+        if planes.len() > 3 { let (a, _) = upright_plane(planes[3], 0, o, 16); alpha = move a }
+        return image.webp_photo(ow, oh, y, ys, cb, cr, cs, alpha, job.quality, profile.whole)
+    }
+    encode_planes(ow, oh, y, ys, cb, cr, cs, job.quality, profile.segments)
+}
+
+priv fn first_scan(data: [u8], mut frame: Frame, caps: image.Caps) -> Scan fails { image.Error } {
+    loop {
+        let marker = frame.cursor.next_marker(data, caps)?
+        if marker.code == 0xda { return parse_sos(data, marker.payload, marker.len, mut frame.meta, frame.components)? }
+        if marker.code == 0xd9 || marker.is_sof() { fail image.Error.Malformed }
+        frame.tables.read_parameter(data, marker, mut frame.meta)?
+    }
+}
+
+/// Classify the decode path before allocating the output or decoding pixels.
+pub fn thumbnail_info(data: [u8], caps: image.Caps) -> (image.Header, bool, bool) fails { image.Error } {
+    let (header, frame) = read_frame(data, caps)?
+    let progressive = frame.meta.progressive
+    if !plain_ycc(frame, header.channels) { return (header, progressive, true) }
+    if !progressive {
+        let scan = first_scan(data, mut frame, caps)?
+        if scan.components.len() != frame.components.len() { return (header, false, true) }
+        for i in 0..scan.components.len() {
+            if scan.components[i].index.to_u64() != i { return (header, false, true) }
+        }
+    }
+    (header, progressive, false)
+}
+
+priv fn output_planes(meta: Metadata, components: [Component], order: view Order) -> Vec<Plane> {
+    let (luma, chroma) = targets(meta.w, meta.h, order.fit, order.orientation)
+    let planes: Vec<Plane> = []
+    for i in 0..components.len() {
+        planes.push(plane_for(components[i], meta, if i == 0 { luma } else { chroma }, order.margin, levels_for(false, order.jobs, i > 0)))
+    }
+    planes
+}
+
+/// Small upright RGB analysis image. The first four bytes are little-endian width and height.
+priv fn preview_rgb(planes: [Plane], o: u32) -> Vec<u8> {
+    let (y, ys) = upright_plane(planes[0], 0, o, 16)
+    let w = if o >= 5 { planes[0].out_h } else { planes[0].out_w }
+    let h = if o >= 5 { planes[0].out_w } else { planes[0].out_h }
+    let out: Vec<u8> = Vec.with_capacity_u8(4 + w * h * 3)
+    out.push_bytes([w.to_u8(), (w >> 8).to_u8(), h.to_u8(), (h >> 8).to_u8()])
+    if planes.len() == 1 {
+        for row in 0..h {
+            for x in 0..w {
+                let v = y[row * ys + x]
+                out.push_bytes([v, v, v])
+            }
+        }
+        return out
+    }
+    let (cb, cs) = upright_plane(planes[1], 0, o, 8)
+    let (cr, _) = upright_plane(planes[2], 0, o, 8)
+    for row in 0..h {
+        for x in 0..w {
+            let at = row / 2 * cs + x / 2
+            let (r, g, b) = ycc_rgb(y[row * ys + x].to_i32(), cb[at].to_i32(), cr[at].to_i32())
+            out.push_bytes([r, g, b])
+        }
+    }
+    out
+}

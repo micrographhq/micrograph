@@ -1,0 +1,12 @@
+/// Experimental image server: Micrograph's engine behind Blood's own HTTP, TLS and crypto.
+Package {
+    name: "server"
+    src: "src"
+    entry: "server.main"
+    deps: [
+        Dep { name: "thumb" }
+        Dep { name: "image" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

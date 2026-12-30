@@ -1,0 +1,53 @@
+---
+import Base from './Base.astro';
+
+interface Props {
+  /** The status, whose zeros are blood cells. */
+  code: '404' | '500';
+  heading: string;
+  description: string;
+}
+
+const { code, heading, description } = Astro.props;
+// How tall the number can be, so that it fits across.
+const across = code === '404' ? '34vw' : '32vw';
+---
+<Base title={`${heading} | Micrograph`} description={description} canonicalPath={`/${code}`} hidden>
+  <main id="lost" style={`--across: ${across}`}>
+    <canvas id="field" aria-hidden="true"></canvas>
+    <!-- lost.js draws the other digits, and smear.js draws the zeros. -->
+    <div class="number" aria-hidden="true">{[...code].map((digit) => digit === '0' ? <i class="cell" data-facing></i> : <i data-digit={digit}></i>)}</div>
+    <h1>{heading}</h1>
+  </main>
+  <script type="module" src="/lost.js"></script>
+  <script type="module" src="/smear.js"></script>
+</Base>
+
+<style is:global>
+  #lost {
+    --tall: min(var(--across), 50svh, 460px);
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    min-height: 100vh;
+    min-height: 100svh;
+    padding: 84px 20px 48px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+  }
+  #field { position: absolute; z-index: -1; left: 0; top: 0; image-rendering: pixelated; }
+  .number { display: flex; align-items: center; justify-content: center; gap: calc(var(--tall) * .07); }
+  .number i { flex: none; height: var(--tall); }
+  [data-digit="4"] { width: calc(var(--tall) * .78); }
+  [data-digit="5"] { width: calc(var(--tall) * .7); }
+  .cell { width: var(--tall); margin: 0 calc(var(--tall) * -.04); }
+  #lost h1 { margin: clamp(36px, 7svh, 64px) 0 0; font: clamp(26px, 3.8vw, 40px)/1.15 var(--display); letter-spacing: -0.02em; }
+  @media (max-height: 500px) {
+    #lost { --tall: min(var(--across), 40svh); padding: 72px 20px 16px; }
+    #lost h1 { margin-top: 20px; }
+  }
+  @media (scripting: none) { .number { display: none; } }
+</style>

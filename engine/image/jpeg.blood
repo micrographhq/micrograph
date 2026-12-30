@@ -1,0 +1,6 @@
+namespace image
+
+pub fn jpeg_decode(bytes: [u8], caps: Caps) -> Image fails { Error } {
+    let (header, frame) = jpeg.read_frame(bytes, caps)?
+    jpeg.decode_frame(bytes, header, move frame, caps)?
+}

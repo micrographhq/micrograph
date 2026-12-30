@@ -1,0 +1,195 @@
+namespace thumb
+
+// Finds faces looking at the camera, after Viola and Jones: a window slides over the image at several sizes, and small
+// trees compare the brightness of patches in it, such as the eyes with the cheeks. Most windows fail an early stage.
+
+/// The window the table was made for, in pixels each way.
+priv const WINDOW: u64 = 20
+/// How much smaller the image gets each time.
+priv const STEP: f64 = 1.2
+/// A face sets off several windows close together. Fewer than this are chance.
+priv const LEAST: u32 = 3
+
+/// Two or three rectangles, as the places of their corners in the table of sums from the window's own, and the
+/// weights of the second and third.
+@derive(Copy)
+priv struct Feature { at: [u32; 12], second: i32, third: i32, limit: f32 }
+
+priv struct Tree { first: Feature, next: Feature, next_if_low: bool, leaves: [f32; 3] }
+
+priv struct Stage { limit: f32, trees: Vec<Tree> }
+
+priv fn part(mut at: u64, most: f32) -> f32 {
+    let v = (FACES[at].to_u32() | (FACES[at + 1].to_u32() << 8)).to_i32()
+    at += 2
+    (if v > 32767 { v - 65536 } else { v }).to_f32() / 32767.0 * most
+}
+
+priv fn feature(mut at: u64, count: u64, stride: u32) -> Feature {
+    let corners = [0u32; 12]
+    let areas = [0i32; 3]
+    for i in 0..count {
+        let x = FACES[at].to_u32()
+        let y = FACES[at + 1].to_u32()
+        let w = FACES[at + 2].to_u32()
+        let h = FACES[at + 3].to_u32()
+        at += 4
+        areas[i] = (w * h).to_i32()
+        corners[i * 4] = y * stride + x
+        corners[i * 4 + 1] = y * stride + x + w
+        corners[i * 4 + 2] = (y + h) * stride + x
+        corners[i * 4 + 3] = (y + h) * stride + x + w
+    }
+    let others = (count - 1).to_i32()
+    Feature {
+        at: corners, second: areas[0] / areas[1] / others, third: if count == 3 { areas[0] / areas[2] / others } else { 0 },
+        limit: part(mut at, 0.72),
+    }
+}
+
+priv fn stages(stride: u32) -> Vec<Stage> {
+    let out: Vec<Stage> = []
+    let at: u64 = 0
+    while at < FACES.len() {
+        let count = FACES[at].to_u64()
+        at += 1
+        let limit = part(mut at, 56.0)
+        let trees: Vec<Tree> = Vec.with_capacity<Tree>(count)
+        for _ in 0..count {
+            let flags = FACES[at]
+            at += 1
+            let first = feature(mut at, if flags & 2 != 0 { 3 } else { 2 }, stride)
+            let next = feature(mut at, if flags & 4 != 0 { 3 } else { 2 }, stride)
+            let leaves = [part(mut at, 0.93), part(mut at, 0.93), part(mut at, 0.93)]
+            trees.push(Tree { first, next, next_if_low: flags & 1 != 0, leaves })
+        }
+        out.push(Stage { limit, trees })
+    }
+    out
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn patch(sums: [u32], from: u64, f: view Feature, i: u64) -> i32 {
+    (sums[from + f.at[i].to_u64()] - sums[from + f.at[i + 1].to_u64()] - sums[from + f.at[i + 2].to_u64()] + sums[from + f.at[i + 3].to_u64()]).to_i32()
+}
+
+/// Whether the rectangles differ by less than the feature's limit, given how much the window's brightness varies.
+@overflow(wrap)
+priv fn low(sums: [u32], from: u64, f: view Feature, spread: f32) -> bool {
+    let v = patch(sums, from, f, 4) * f.second - patch(sums, from, f, 0)
+    if f.third != 0 { v += patch(sums, from, f, 8) * f.third }
+    v.to_f32() < f.limit * spread
+}
+
+priv fn is_face(sums: [u32], from: u64, spread: f32, all: [Stage]) -> bool {
+    for stage in all {
+        let total: f32 = 0.0
+        for t in stage.trees {
+            total += if low(sums, from, t.first, spread) != t.next_if_low { t.leaves[0] }
+                else if low(sums, from, t.next, spread) { t.leaves[1] } else { t.leaves[2] }
+        }
+        if total < stage.limit { return false }
+    }
+    true
+}
+
+/// A square of the image, in its pixels, and how many windows agree on it.
+@derive(Copy)
+priv struct Face { x: f64, y: f64, size: f64, count: u32 }
+
+/// Adds a window to the group it is close to in place and size, or starts one.
+priv fn gather(mut groups: Vec<Face>, x: f64, y: f64, size: f64) {
+    for g in mut groups {
+        let n = g.count.to_f64()
+        let near = 0.2 * std.num.min<f64>(size, g.size / n)
+        if std.f64.abs(g.x / n - x) <= near && std.f64.abs(g.y / n - y) <= near && std.f64.abs(g.size / n - size) <= near {
+            g.x += x; g.y += y; g.size += size; g.count += 1
+            return
+        }
+    }
+    groups.push(Face { x, y, size, count: 1 })
+}
+
+/// The faces in a small image of brightness, `w` pixels across.
+@overflow(wrap)
+priv fn faces(grey: [u8], w: u64) -> Vec<Face> {
+    let h = grey.len() / w
+    let stride = w + 1
+    let all = stages(stride.to_u32())
+    let sums: Vec<u32> = Vec.filled<u32>(stride * (h + 1), 0)
+    let squares: Vec<u32> = Vec.filled<u32>(stride * (h + 1), 0)
+    let groups: Vec<Face> = []
+    let scale: f64 = 1.0
+    loop {
+        let sw = (w.to_f64() / scale + 0.5).to_u64()
+        let sh = (h.to_f64() / scale + 0.5).to_u64()
+        if sw < WINDOW || sh < WINDOW { break }
+        for y in 0..sh {
+            let (top, below, fy) = between(y, scale, h)
+            let sum: u32 = 0
+            let square: u32 = 0
+            for x in 0..sw {
+                let (left, right, fx) = between(x, scale, w)
+                let a = grey[top * w + left].to_u32() * (256 - fx) + grey[top * w + right].to_u32() * fx
+                let b = grey[below * w + left].to_u32() * (256 - fx) + grey[below * w + right].to_u32() * fx
+                let v = (a * (256 - fy) + b * fy + 32768) >> 16
+                sum += v
+                square += v * v
+                let at = (y + 1) * stride + x + 1
+                sums[at] = sums[at - stride] + sum
+                squares[at] = squares[at - stride] + square
+            }
+        }
+        // Small faces hardly change over a pixel or two of a large image.
+        let hop: u64 = if scale > 2.0 { 1 } else { 2 }
+        let y: u64 = 0
+        while y + WINDOW <= sh {
+            let x: u64 = 0
+            while x + WINDOW <= sw {
+                let from = y * stride + x
+                let inside = from + stride + 1
+                let sum = corners(sums, inside, stride).to_f64()
+                let varied = 324.0 * corners(squares, inside, stride).to_f64() - sum * sum
+                // A window flatter than 10 levels either way holds no face.
+                if varied > 10_497_600.0 && is_face(sums, from, std.f64.sqrt(varied).to_f32(), all) {
+                    gather(mut groups, x.to_f64() * scale, y.to_f64() * scale, 20.0 * scale)
+                }
+                x += hop
+            }
+            y += hop
+        }
+        scale *= STEP
+    }
+    let found: Vec<Face> = []
+    for g in groups {
+        let n = g.count.to_f64()
+        if g.count >= LEAST { found.push(Face { x: g.x / n, y: g.y / n, size: g.size / n, count: g.count }) }
+    }
+    found
+}
+
+/// The sum over the window without its border, 18 pixels each way.
+@overflow(wrap)
+priv fn corners(sums: [u32], from: u64, stride: u64) -> u32 {
+    sums[from] - sums[from + 18] - sums[from + 18 * stride] + sums[from + 18 * stride + 18]
+}
+
+/// The two samples around output `i`, and how far it is from the first in 256ths.
+@inline(always)
+priv fn between(i: u64, scale: f64, count: u64) -> (u64, u64, u32) {
+    let at = std.num.max<f64>((i.to_f64() + 0.5) * scale - 0.5, 0.0)
+    let first = std.num.min<u64>(at.to_u64(), count - 1)
+    (first, std.num.min<u64>(first + 1, count - 1), ((at - first.to_f64()) * 256.0).to_u32())
+}
+
+/// The faces in a preview, in its pixels.
+priv fn faces_in(preview: [u8]) -> Vec<Face> {
+    let w = preview[0].to_u64()
+    let grey: Vec<u8> = []
+    for i in 0..w * preview[2].to_u64() {
+        let at = 4 + i * 3
+        grey.push(((preview[at].to_u32() * 77 + preview[at + 1].to_u32() * 150 + preview[at + 2].to_u32() * 29 + 128) >> 8).to_u8())
+    }
+    faces(grey, w)
+}

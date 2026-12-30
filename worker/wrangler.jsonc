@@ -1,0 +1,29 @@
+{
+  "name": "micrograph",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "main": "src/index.js",
+  // Cloudflare's build does not install the packages, so their imports of the library use the file here.
+  "alias": { "@micrograph/core/internal/address": "../responsive/address.mjs" },
+  "build": { "command": "node prepare.mjs", "watch_dir": ["src", "../site/src"] },
+  "compatibility_date": "2026-12-01",
+  "limits": { "cpu_ms": 2000 },
+  // Cloudflare keeps the results of the Images export and shares them between its locations, across deploys. The
+  // default export stays uncached: the page and the demo's resizes are new each time, so a lookup would only slow them.
+  "cache": { "enabled": false, "cross_version_cache": true },
+  "exports": { "Images": { "type": "worker", "cache": { "enabled": true } } },
+  // Record every request in the Cloudflare dashboard. Lower a head_sampling_rate to keep only a share of them.
+  "observability": {
+    "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": true, "persist": true },
+    "traces": { "enabled": true, "head_sampling_rate": 1, "persist": true },
+    "issues": { "enabled": true }
+  },
+  // "yes" lets anyone resize without a key. Remove it to require MICROGRAPH_KEY again.
+  "vars": { "OPEN_FOR_TESTING": "yes" },
+  // The images that /img/<name> resizes. Everything in this bucket can be seen by anyone who knows its name.
+  "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "micrograph-images" }],
+  // Resizes allowed per visitor per minute. IMAGE_LIMITER counts only /img/ results that are not cached yet.
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "7301", "simple": { "limit": 60, "period": 60 } },
+    { "name": "IMAGE_LIMITER", "namespace_id": "7302", "simple": { "limit": 300, "period": 60 } }
+  ]
+}

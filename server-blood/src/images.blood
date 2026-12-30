@@ -1,0 +1,75 @@
+namespace server
+
+priv const MAX_INPUT: u64 = 25 << 20
+priv const MAX_PIXELS: u64 = 32_000_000
+
+/// Checks a query's last parameter, `&s=`, as `signedUrls` from @micrograph/core/sign makes it: HMAC-SHA256
+/// over the escaped path and the exact query before it. Returns that query, or nothing if the signature is wrong.
+priv fn verified_query(path: str, query: str, key: [u8]) -> Option<str> {
+    if query.len() <= 46 { return .None }
+    let end = query.len() - 46
+    let raw: [u8] = query
+    if !raw[end..end + 3].eq(b"&s=") { return .None }
+    let signed = "$path?"
+    signed.push(query[0..end])
+    let want = std.enc.base64_str(std.crypto.hmac_sha256(key, signed), .UrlNoPad)
+    if !std.crypto.ct_eq(want, raw[end + 3..raw.len()]) { return .None }
+    .Some(query[0..end].clone())
+}
+
+/// The path under the root that an escaped address names, or nothing if it could mean another place.
+priv fn file_path(escaped: str) -> Option<str> {
+    let out = ""
+    for part in escaped.split("/") {
+        let name = ""
+        std.url.decode_segment(part, mut name) catch { std.Malformed { .. } => return .None }
+        if name.is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\\") || name.contains("\0") { return .None }
+        if !out.is_empty() { out.push("/") }
+        out.push(name)
+    }
+    .Some(move out)
+}
+
+/// Reads a regular file under `root`, which must be resolved already. Links may not lead out of it. Fails with a status.
+priv fn read_image(root: str, name: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Status } {
+    let path = std.sys.Fs.resolve("$root/$name") catch { _ => fail Status { code: 404 } }
+    if !std.path.is_under_in(std.path.host_flavor(), path, root) { fail Status { code: 404 } }
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => fail Status { code: 404 } }
+    defer std.sys.Fs.close_quiet(move file)
+    let stat = std.sys.Fs.stat_fd(file) catch { _ => fail Status { code: 404 } }
+    if !(stat.kind is .File) { fail Status { code: 404 } }
+    if stat.len > MAX_INPUT { fail Status { code: 413 } }
+    let bytes = std.sys.Fs.read_regular_bounded_fd(file, MAX_INPUT) catch { _ => fail Status { code: 502 } }
+    if bytes.is_empty() { fail Status { code: 422 } }
+    bytes
+}
+
+@derive(Copy)
+priv struct Status { code: u16 }
+
+/// Resizes `bytes`, choosing a format if it is still open. Returns the file and its format.
+priv fn resize(bytes: [u8], o: Options) -> (Vec<u8>, Format) fails { image.Error } {
+    let (head, _, _) = image.thumbnail_info(bytes, image.Caps { max_pixels: MAX_PIXELS })?
+    let format = if o.format is .Auto { if head.has_alpha { Format.Png } else { Format.Jpeg } } else { o.format }
+    let smart = o.x < 0.0
+    let request = thumb.Request {
+        width: o.width, height: o.height, cover: o.cover, enlarge: false, smart,
+        x: if smart { 0.5 } else { o.x }, y: if smart { 0.5 } else { o.y },
+        area: image.jpeg.Area { left: 0.0, top: 0.0, width: 1.0, height: 1.0 },
+        quality: o.quality, margin: 100,
+        format: .Some(match format { .Webp => .Webp, .Png => .Png, _ => .Jpeg }),
+    }
+    let made = thumb.make(bytes, [request])?
+    if made is .None {
+        // The crop would keep too much in memory while its place is not known, so find that first.
+        let point = request
+        point.format = .None
+        let .Some(found) = thumb.make(bytes, [point])? else { fail image.Error.Unsupported }
+        request.smart = false
+        request.x = std.f64.from_bits(std.bytes.load_u64_le(found[0], 0))
+        request.y = std.f64.from_bits(std.bytes.load_u64_le(found[0], 8))
+        made = thumb.make(bytes, [request])?
+    }
+    let .Some(files) = move made else { fail image.Error.Unsupported }
+    (files.pop() ?? [], format)
+}

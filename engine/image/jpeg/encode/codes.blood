@@ -1,0 +1,89 @@
+/// Huffman codes fitted to the picture being written.
+namespace image.jpeg
+
+/// A code as JPEG sends it: how many of each length, then the `len` symbols, shortest code first.
+priv struct HuffCode { counts: [u8; 17], symbols: [u8; 256], len: u64 }
+
+/// How often each DC size and each AC run and size came up.
+priv struct Seen { dc: [u32; 256], ac: [u32; 256] }
+
+/// Counts what `encode_block` would write. Returns the block's DC.
+@overflow(wrap)
+priv fn count_block(active: u64, coeffs: view [i16; 256], pred: i32, mut seen: Seen) -> i32 {
+    let dc = coeffs[0].to_i32()
+    let (dc_size, _) = magnitude(dc - pred)
+    seen.dc[dc_size.to_u8()] += 1
+    let remaining = active
+    let next: u32 = 1
+    while remaining != 0 {
+        let k = remaining.trailing_zeros().to_u32()
+        remaining &= remaining - 1
+        let run = k - next
+        next = k + 1
+        let (size, _) = magnitude(coeffs[ZIGZAG[k & 63].to_u64()].to_i32())
+        seen.ac[0xf0u8] += run >> 4
+        seen.ac[(((run & 15) << 4) | size).to_u8()] += 1
+    }
+    if next < 64 { seen.ac[0u8] += 1 }
+    dc
+}
+
+/// The shortest code for `seen`. With `all`, it leaves out symbols that never came up. Without, `seen`
+/// is a sample, so every one of `symbols` gets a code and `counts`, its usual lengths, guide the rare ones.
+@overflow(wrap)
+priv fn fitted_code(seen: view [u32; 256], counts: [u8], symbols: [u8], all: bool) -> HuffCode {
+    let weight = [0u64; 514]
+    let out = HuffCode { counts: [0; 17], symbols: [0; 256], len: 0 }
+    let n: u64 = 0
+    let from: u64 = 0
+    // Sorted from the most frequent.
+    for size in 1..17u64 {
+        for _ in 0..counts[size] {
+            let symbol = symbols[from]
+            from += 1
+            if all && seen[symbol] == 0 { continue }
+            let w = seen[symbol].to_u64() * 4096 + (81920u64 >> size)
+            let at = n
+            while at > 0 && weight[at - 1] < w { weight[at] = weight[at - 1]; out.symbols[at] = out.symbols[at - 1]; at -= 1 }
+            weight[at] = w
+            out.symbols[at] = symbol
+            n += 1
+        }
+    }
+    out.len = n
+    // JPEG forbids a code of all ones, so one more leaf takes it and is not sent.
+    weight[n] = 0
+    // Leaves run down from `n` and joined nodes up from `n + 1`, both in rising order.
+    let parent = [0u64; 514]
+    let leaf = n + 1
+    let joined = n + 1
+    let last = 2 * n
+    for node in n + 1..last + 1 {
+        for _ in 0..2u32 {
+            let take = if leaf > 0 && (joined == node || weight[leaf - 1] <= weight[joined]) { leaf -= 1; leaf } else { joined += 1; joined - 1 }
+            weight[node] += weight[take]
+            parent[take] = node
+        }
+    }
+    let depth = [0u64; 514]
+    let sizes = [0u32; 257]
+    for i in n + 1..last { let node = last + n - i; depth[node] = depth[parent[node]] + 1 }
+    for i in 0..n + 1 { sizes[depth[parent[i]] + 1] += 1 }
+    // Codes over 16 bits move up in pairs, as in the standard's section K.3.
+    let size: u64 = 256
+    while size > 16 {
+        while sizes[size] > 0 {
+            let room = size - 2
+            while sizes[room] == 0 { room -= 1 }
+            sizes[size] -= 2
+            sizes[size - 1] += 1
+            sizes[room + 1] += 2
+            sizes[room] -= 1
+        }
+        size -= 1
+    }
+    while sizes[size] == 0 { size -= 1 }
+    sizes[size] -= 1
+    for i in 1..17u64 { out.counts[i] = sizes[i].to_u8() }
+    out
+}

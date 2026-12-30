@@ -1,0 +1,93 @@
+{
+  "name": "@micrograph/core",
+  "version": "0.7.0",
+  "description": "Fast, low-memory JPEG, WebP and PNG thumbnails from JPEG, WebP, PNG and GIF as one WebAssembly file, written in Blood",
+  "keywords": ["image", "resize", "thumbnail", "jpeg", "webp", "png", "gif", "wasm", "webassembly", "cloudflare-workers", "responsive-images", "srcset", "blurhash", "raw", "heic"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micrographhq/micrograph.git"
+  },
+  "homepage": "https://micrograph.dev",
+  "publishConfig": { "access": "public" },
+  "type": "module",
+  "sideEffects": ["./node/worker.mjs"],
+  "workspaces": ["packages/*"],
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./node": {
+      "types": "./node/index.d.mts",
+      "default": "./node/index.mjs"
+    },
+    "./responsive": {
+      "types": "./responsive/index.d.mts",
+      "default": "./responsive/index.mjs"
+    },
+    "./blurhash": {
+      "types": "./responsive/blurhash.d.mts",
+      "default": "./responsive/blurhash.mjs"
+    },
+    "./sign": {
+      "types": "./responsive/sign.d.mts",
+      "default": "./responsive/sign.mjs"
+    },
+    "./raw": {
+      "types": "./raw/index.d.mts",
+      "default": "./raw/index.mjs"
+    },
+    "./heic": {
+      "types": "./heic/index.d.mts",
+      "default": "./heic/index.mjs"
+    },
+    "./internal": "./micrograph.mjs",
+    "./internal/address": "./responsive/address.mjs",
+    "./micrograph.wasm": "./micrograph.wasm"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.mts",
+    "micrograph.mjs",
+    "micrograph.wasm",
+    "node",
+    "responsive",
+    "raw",
+    "heic",
+    "LICENSE",
+    "LICENSE-blood",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "scripts": {
+    "prepublishOnly": "npm run verify",
+    "test": "node --test test/*.test.mjs packages/*/test/*.test.mjs",
+    "test:types": "tsc -p packages",
+    "build": "blood build thumb --emit cdylib --target wasm32-unknown-unknown --opt s --lto full -o micrograph.wasm && wasm-opt -O3 --one-caller-inline-max-function-size=0 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals micrograph.wasm -o micrograph.wasm",
+    "build:cells": "blood build cells --emit cdylib --target wasm32-unknown-unknown --opt 3 -o worker/public/cells.wasm",
+    "build:native": "sh native/build.sh",
+    "build:node": "sh native/build-node.sh",
+    "test:native": "node native/parity.mjs",
+    "verify": "node worker/prepare.mjs && npm test && npm run test:types && node scripts/check-demo.mjs && node scripts/check-packages.mjs",
+    "release": "node scripts/publish.mjs",
+    "check": "node bench/check.mjs",
+    "variants": "node bench/var.mjs",
+    "stages": "blood build thumb --emit cdylib --target wasm32-unknown-unknown --opt s --lto full --symbols -o out/stages.wasm && node bench/stages.mjs",
+    "quick": "node bench/quick.mjs",
+    "regress": "node bench/regress.mjs",
+    "quality": "node bench/quality.mjs",
+    "fuzz": "node bench/fuzz.mjs"
+  },
+  "devDependencies": {
+    "@jsquash/jpeg": "^1.6.0",
+    "@jsquash/resize": "^2.1.1",
+    "@silvia-odwyer/photon-node": "^0.3.4",
+    "@types/node": "^22.0.0",
+    "binaryen": "134.0.0",
+    "jsdom": "^27.0.0",
+    "@micrograph/core": "file:.",
+    "sharp": "^0.35.6",
+    "typescript": "^7.1.2",
+    "wasm-vips": "^0.0.20"
+  }
+}

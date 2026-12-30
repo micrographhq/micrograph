@@ -1,0 +1,863 @@
+/// Red blood cells under darkfield light, drawn in ordered dither.
+///
+/// Darkfield light comes in from the side, so empty plasma stays black and only edges scatter it into view.
+/// The cells are clear, and where they overlap their light adds up.
+///
+/// The caller owns all state, as a flat array with `CELL` numbers per cell, far cells first:
+/// x, y, vx, vy, radius, tilt, direction of the tilt, nearness from 0 to 1, stretch along x, stretch along
+/// the diagonal, and how fast those two change. The stretch numbers are the halves of a symmetric tensor, so
+/// they add up without the jumps an angle would have.
+///
+/// A membrane holds the middle of the view clear, and cells press dents into it. Its state is `SPOKES` numbers each
+/// of how far it bulges out, how fast that changes, and how brightly it glows from being touched, going round
+/// clockwise from the right.
+///
+/// Inside float the parts that make up the form: a nucleus, small vesicles, droplets around words and strands under them. Each has `PART`
+/// numbers: x, y, vx, vy, half width, half height, the home it is tied to x, y, the half width and height it grows
+/// or shrinks to, glow, the glow it goes to, kind (0 nucleus, 1 vesicle, 2 droplet, 3 strand), and a number that sets its rhythm.
+///
+/// Lengths are CSS pixels and times are seconds.
+namespace cells
+
+priv const CELL: u64 = 12
+priv const PART: u64 = 14
+priv const TAU: f32 = 6.2831855
+priv const SPOKES: u64 = 160
+/// How deep a dent can get, which keeps it off the form.
+priv const DEEPEST: f32 = 24.0
+/// How near a cell has to be before it drifts in to touch.
+priv const CLINGS: f32 = 90.0
+/// How fast a ripple spreads, and how long it lasts.
+priv const RIPPLE_SPEED: f32 = 620.0
+priv const RIPPLE_LIFE: f32 = 1.3
+
+/// What the cells move in: the field of view, the box that the membrane fills, the pointer, the lamp and the last ripple.
+@derive(Copy)
+priv struct World {
+    width: f32, height: f32,
+    left: f32, top: f32, right: f32, bottom: f32,
+    x: f32, y: f32, vx: f32, vy: f32,
+    present: bool, time: f32, radius: f32,
+    /// The cell being dragged and the one under the pointer, or -1.
+    held: f32, hovered: f32,
+    lamp_x: f32, lamp_y: f32,
+    ripple_x: f32, ripple_y: f32, ripple_age: f32,
+}
+
+priv fn World.from_slice(w: [f32]) -> World {
+    World {
+        width: w[0], height: w[1],
+        left: w[2], top: w[3], right: w[4], bottom: w[5],
+        x: w[6], y: w[7], vx: w[8], vy: w[9],
+        present: w[10] > 0.0, time: w[11], radius: w[12],
+        held: w[13], hovered: w[14],
+        lamp_x: w[15], lamp_y: w[16],
+        ripple_x: w[17], ripple_y: w[18], ripple_age: w[19],
+    }
+}
+
+priv fn length(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+priv fn wrap(v: f32, size: f32, margin: f32) -> f32 {
+    if v < -margin { v + size + margin * 2.0 } else if v > size + margin { v - size - margin * 2.0 } else { v }
+}
+
+/// The membrane around one direction from its middle: how far out it is, which way it faces there, and how much
+/// that turns a distance along the spoke into one straight across it.
+@derive(Copy)
+priv struct Wall { reach: f32, nx: f32, ny: f32, slant: f32 }
+
+/// The cube of a number's size, whatever its sign.
+priv fn cube(v: f32) -> f32 { std.num.max<f32>(v, -v) * v * v }
+
+priv fn cube_root(v: f32) -> f32 { std.f32.exp(std.f32.ln(v) / 3.0) }
+
+/// At rest the membrane is a rounded box, |x/a|^3 + |y/b|^3 = 1, in slow motion. (cx, cy) is a unit vector.
+priv fn wall_at(w: World, cx: f32, cy: f32) -> Wall {
+    let a = (w.right - w.left) * 0.5
+    let b = (w.bottom - w.top) * 0.5
+    let still = 1.0 / cube_root(cube(cx / a) + cube(cy / b))
+    let gx = cx * std.num.max<f32>(cx, -cx) / (a * a * a)
+    let gy = cy * std.num.max<f32>(cy, -cy) / (b * b * b)
+    let g = std.num.max<f32>(1.0e-12, length(gx, gy))
+    let nx = gx / g
+    let ny = gy / g
+    // Three lobes and five, turning opposite ways without needing the angle itself.
+    let three = cx * (4.0 * cx * cx - 3.0) * std.f32.cos(w.time * 0.7) + cy * (3.0 - 4.0 * cy * cy) * std.f32.sin(w.time * 0.7)
+    let two = (cx * cx - cy * cy) * std.f32.cos(w.time * 0.45) - 2.0 * cx * cy * std.f32.sin(w.time * 0.45)
+    Wall { reach: still + three * 3.5 + two * 3.0, nx, ny, slant: nx * cx + ny * cy }
+}
+
+/// Which spoke points along (x, y), as a number from 0 to `SPOKES`.
+priv fn spoke(x: f32, y: f32) -> f32 {
+    let turn = std.f32.atan2(y, x) / TAU
+    let at = (if turn < 0.0 { turn + 1.0 } else { turn }) * SPOKES.to_f32()
+    std.num.clamp<f32>(at, 0.0, SPOKES.to_f32() - 0.001)
+}
+
+/// Reads one of the membrane's three rings between spokes.
+priv fn ring(membrane: [f32], which: u64, at: f32) -> f32 {
+    let i = at.to_u64()
+    let part = at - i.to_f32()
+    let from = which * SPOKES
+    membrane[from + i] * (1.0 - part) + membrane[from + (i + 1) % SPOKES] * part
+}
+
+/// Keeps a cell outside the membrane, and dents and lights the membrane where they meet.
+priv fn meet(mut cells: [f32], mut membrane: [f32], at: u64, w: World, dt: f32) {
+    let mx = (w.left + w.right) * 0.5
+    let my = (w.top + w.bottom) * 0.5
+    let x = cells[at] - mx
+    let y = cells[at + 1] - my
+    let d = std.num.max<f32>(0.01, length(x, y))
+    let wall = wall_at(w, x / d, y / d)
+    let r = cells[at + 4]
+    let gap = (d - wall.reach) * wall.slant
+    if gap > r + CLINGS { return }
+    // One nearby cell in three is drawn to it, so there are always a few leaning on it but never a crowd.
+    if at / CELL % 3 == 0 {
+        cells[at + 2] -= wall.nx * 30.0 * dt
+        cells[at + 3] -= wall.ny * 30.0 * dt
+    }
+    if gap > r + 14.0 { return }
+    let where_at = spoke(x, y)
+    let deep = r - (gap - ring(membrane, 0, where_at) * wall.slant)
+    if deep <= 0.0 { return }
+    // Both give way, but the membrane only so far.
+    let most = std.num.max<f32>(deep * 0.22, r - DEEPEST - gap)
+    press(mut cells, at, wall.nx * most, wall.ny * most)
+    let middle = where_at.to_u64()
+    let spread = std.num.max<f32>(3.0, r * 0.55 / wall.reach / TAU * SPOKES.to_f32())
+    let wide = (spread * 2.0).to_u64()
+    for k in 0..wide * 2 + 1 {
+        let i = (middle + SPOKES + k - wide) % SPOKES
+        let off = (k.to_f32() - wide.to_f32()) / spread
+        let share = std.f32.exp(-off * off)
+        membrane[SPOKES + i] -= std.num.min<f32>(deep, 20.0) * share * 5.0
+        let touched = std.num.min<f32>(1.0, 0.25 + deep * 0.06) * share
+        membrane[SPOKES * 2 + i] = std.num.max<f32>(membrane[SPOKES * 2 + i], touched)
+    }
+}
+
+/// Lets the membrane pull itself back into shape, and sends ripples through it.
+priv fn relax(mut membrane: [f32], w: World, dt: f32) {
+    let mx = (w.left + w.right) * 0.5
+    let my = (w.top + w.bottom) * 0.5
+    let small = dt / 4.0
+    // A ripple from inside is the cell's own pulse, and is felt more.
+    let own: f32 = if w.ripple_x > w.left && w.ripple_x < w.right && w.ripple_y > w.top && w.ripple_y < w.bottom { 2.0 } else { 1.0 }
+    for _ in 0..4 {
+        for i in 0..SPOKES {
+            let here = membrane[i]
+            let next = membrane[(i + 1) % SPOKES]
+            let last = membrane[(i + SPOKES - 1) % SPOKES]
+            let pull = (next + last - 2.0 * here) * 1500.0 - here * 55.0
+            membrane[SPOKES + i] = (membrane[SPOKES + i] + pull * small) * std.num.max<f32>(0.0, 1.0 - 4.5 * small)
+        }
+        for i in 0..SPOKES { membrane[i] = std.num.clamp<f32>(membrane[i] + membrane[SPOKES + i] * small, -DEEPEST, 14.0) }
+    }
+    for i in 0..SPOKES {
+        membrane[SPOKES * 2 + i] *= std.num.max<f32>(0.0, 1.0 - 2.4 * dt)
+        if w.ripple_age >= RIPPLE_LIFE { continue }
+        let a = i.to_f32() * TAU / SPOKES.to_f32()
+        let cx = std.f32.cos(a)
+        let cy = std.f32.sin(a)
+        let wall = wall_at(w, cx, cy)
+        let dx = mx + cx * wall.reach - w.ripple_x
+        let dy = my + cy * wall.reach - w.ripple_y
+        let d = std.num.max<f32>(1.0, length(dx, dy))
+        let behind = (w.ripple_age * RIPPLE_SPEED - d) / 60.0
+        if behind > -1.0 && behind < 1.0 {
+            let hit = (1.0 - behind * behind) * (1.0 - w.ripple_age / RIPPLE_LIFE)
+            membrane[SPOKES + i] += (dx * wall.nx + dy * wall.ny) / d * hit * own * 1500.0 * dt
+            membrane[SPOKES * 2 + i] = std.num.max<f32>(membrane[SPOKES * 2 + i], hit * own * 0.8)
+        }
+    }
+}
+
+/// Moves the parts inside. They bob on springs, jostle when the membrane is dented near them, and shake in a ripple.
+@export("cells_float")
+pub fn float(mut parts: [f32], membrane: [f32], world: [f32], dt: f32) {
+    let w = World.from_slice(world)
+    let mx = (w.left + w.right) * 0.5
+    let my = (w.top + w.bottom) * 0.5
+    for i in 0..parts.len() / PART {
+        let at = i * PART
+        let kind = parts[at + 12]
+        if parts[at + 4] < 0.5 {
+            // Not there yet, so it grows where it belongs.
+            parts[at] = parts[at + 6]
+            parts[at + 1] = parts[at + 7]
+            parts[at + 2] = 0.0
+            parts[at + 3] = 0.0
+        }
+        let pull: f32 = if kind >= 2.0 { 170.0 } else { 45.0 }
+        let drag: f32 = if kind >= 2.0 { 15.0 } else { 5.0 }
+        let bob: f32 = if kind == 1.0 { 4.5 } else if kind == 0.0 { 2.0 } else { 0.8 }
+        let beat = parts[at + 13]
+        let gx = parts[at + 6] + bob * std.f32.sin(w.time * (0.5 + 0.13 * std.f32.sin(beat * 5.0)) + beat * 2.4)
+        let gy = parts[at + 7] + bob * std.f32.cos(w.time * (0.62 + 0.11 * std.f32.cos(beat * 3.0)) + beat * 1.7)
+        let x = parts[at] - mx
+        let y = parts[at + 1] - my
+        let d = std.num.max<f32>(1.0, length(x, y))
+        let wall = wall_at(w, x / d, y / d)
+        let near = std.num.min<f32>(1.0, d / wall.reach)
+        let give: f32 = if kind == 1.0 { 0.65 } else if kind == 0.0 { 0.0 } else { 0.15 }
+        let dent = std.num.min<f32>(0.0, ring(membrane, 0, spoke(x, y))) * near * near * give
+        gx += x / d * dent
+        gy += y / d * dent
+        let ax = (gx - parts[at]) * pull
+        let ay = (gy - parts[at + 1]) * pull
+        if w.ripple_age < RIPPLE_LIFE {
+            let rx = parts[at] - w.ripple_x
+            let ry = parts[at + 1] - w.ripple_y
+            let away = std.num.max<f32>(1.0, length(rx, ry))
+            let behind = (w.ripple_age * RIPPLE_SPEED - away) / 70.0
+            if behind > -1.0 && behind < 1.0 {
+                let hit = (1.0 - behind * behind) * (1.0 - w.ripple_age / RIPPLE_LIFE) * (if kind == 1.0 { 900.0 } else { 250.0 })
+                ax += rx / away * hit
+                ay += ry / away * hit
+            }
+        }
+        let keep = std.num.max<f32>(0.0, 1.0 - drag * dt)
+        parts[at + 2] = (parts[at + 2] + ax * dt) * keep
+        parts[at + 3] = (parts[at + 3] + ay * dt) * keep
+        parts[at] += parts[at + 2] * dt
+        parts[at + 1] += parts[at + 3] * dt
+        let grow = std.num.min<f32>(1.0, dt * 9.0)
+        parts[at + 4] += (parts[at + 8] - parts[at + 4]) * grow
+        parts[at + 5] += (parts[at + 9] - parts[at + 5]) * grow
+        parts[at + 10] += (parts[at + 11] - parts[at + 10]) * grow
+    }
+}
+
+/// How far a part's edge is from its middle in one direction, where a plain ellipse has 1.
+priv fn edge(p: [f32], time: f32, cx: f32, cy: f32) -> f32 {
+    let kind = p[12]
+    let t = time * (0.55 + 0.1 * std.f32.sin(p[13] * 4.0)) + p[13] * 2.1
+    let size: f32 = if kind == 0.0 { 0.022 } else if kind == 1.0 { 0.06 } else { 0.05 }
+    let c2 = cx * cx - cy * cy
+    let s2 = 2.0 * cx * cy
+    let c3 = cx * (4.0 * cx * cx - 3.0)
+    let s3 = cy * (3.0 - 4.0 * cy * cy)
+    let c5 = c2 * c3 - s2 * s3
+    let s5 = s2 * c3 + c2 * s3
+    let lobes = c2 * std.f32.cos(t) + s2 * std.f32.sin(t) + c3 * std.f32.cos(t * 1.3 + 1.0) - s3 * std.f32.sin(t * 1.3 + 1.0) + 0.45 * (c5 * std.f32.cos(t * 0.8) + s5 * std.f32.sin(t * 0.8))
+    // A droplet around a word has blunt ends, to fit the word.
+    let blunt = if kind == 2.0 { 1.0 / cube_root(cube(cx) + cube(cy)) } else { 1.0 }
+    blunt + lobes * size
+}
+
+/// A part on the move is stretched along its way.
+@derive(Copy)
+priv struct Pull { x: f32, y: f32, by: f32 }
+
+priv fn pull_of(p: [f32]) -> Pull {
+    let speed = length(p[2], p[3])
+    if speed < 1.0 { return Pull { x: 1.0, y: 0.0, by: 1.0 } }
+    Pull { x: p[2] / speed, y: p[3] / speed, by: 1.0 + std.num.min<f32>(0.3, speed / 900.0) }
+}
+
+priv fn stretch(v: Pull, by: f32, x: f32, y: f32) -> (f32, f32) {
+    let along = x * v.x + y * v.y
+    let across = y * v.x - x * v.y
+    (along * by * v.x - across / by * v.y, along * by * v.y + across / by * v.x)
+}
+
+/// Writes a part's outline as x, y pairs around its middle, drawn in by `inset`, to cut an image to its shape.
+@export("cells_outline")
+pub fn outline(mut out: [f32], part: [f32], world: [f32], inset: f32) {
+    let w = World.from_slice(world)
+    let v = pull_of(part)
+    let count = out.len() / 2
+    for i in 0..count {
+        let a = i.to_f32() * TAU / count.to_f32()
+        let cx = std.f32.cos(a)
+        let cy = std.f32.sin(a)
+        let far = edge(part, w.time, cx, cy)
+        let (x, y) = stretch(v, v.by, cx * far * std.num.max<f32>(0.0, part[4] - inset), cy * far * std.num.max<f32>(0.0, part[5] - inset))
+        out[i * 2] = x
+        out[i * 2 + 1] = y
+    }
+}
+
+/// A slow swirl. It is the curl of a stream function, so it never piles cells up.
+priv fn swirl(x: f32, y: f32, t: f32) -> (f32, f32) {
+    let a = x * 0.0041 + t * 0.05
+    let b = y * 0.0049 - t * 0.04
+    let c = (x + y) * 0.0022 + t * 0.03
+    let u = -std.f32.sin(a) * std.f32.sin(b) - 0.6 * std.f32.sin(c)
+    let v = -std.f32.cos(a) * std.f32.cos(b) + 0.6 * std.f32.sin(c)
+    (u * 11.0, v * 11.0)
+}
+
+/// Scatters the cells.
+@export("cells_seed")
+pub fn seed(mut cells: [f32], world: [f32], seed: u32) {
+    let w = World.from_slice(world)
+    let rng = std.rand.seeded(seed.to_u64())
+    let count = cells.len() / CELL
+    for i in 0..count {
+        let at = i * CELL
+        let near = (i.to_f32() + 0.5) / count.to_f32()
+        cells[at] = rng.range_f32(0.0, w.width)
+        cells[at + 1] = rng.range_f32(0.0, w.height)
+        cells[at + 2] = 0.0
+        cells[at + 3] = 0.0
+        cells[at + 4] = w.radius * (0.45 + 0.55 * near)
+        cells[at + 5] = rng.range_f32(0.0, TAU)
+        cells[at + 6] = rng.range_f32(0.0, TAU)
+        cells[at + 7] = near
+        for k in 8..CELL { cells[at + k] = 0.0 }
+    }
+}
+
+/// The nearest cell at a point, or -1.
+@export("cells_pick")
+pub fn pick(cells: [f32], x: f32, y: f32) -> i32 {
+    let found: i32 = -1
+    for i in 0..cells.len() / CELL {
+        let at = i * CELL
+        if length(x - cells[at], y - cells[at + 1]) < cells[at + 4] { found = i.to_i32() }
+    }
+    found
+}
+
+/// Moves everything on by `dt` seconds.
+@export("cells_step")
+pub fn step(mut cells: [f32], mut membrane: [f32], world: [f32], dt: f32) {
+    let w = World.from_slice(world)
+    for i in 0..cells.len() / CELL {
+        if i.to_f32() == w.held { drag(mut cells, i * CELL, w, dt) } else { drift(mut cells, i, w, dt) }
+        wobble(mut cells, i * CELL, dt)
+    }
+    separate(mut cells, w)
+    for i in 0..cells.len() / CELL { meet(mut cells, mut membrane, i * CELL, w, dt) }
+    relax(mut membrane, w, dt)
+}
+
+/// Pulls the held cell after the pointer. It keeps its speed when let go.
+priv fn drag(mut cells: [f32], at: u64, w: World, dt: f32) {
+    let vx = (w.x - cells[at]) * 16.0
+    let vy = (w.y - cells[at + 1]) * 16.0
+    let slow = std.num.min<f32>(1.0, 1800.0 / std.num.max<f32>(1.0, length(vx, vy)))
+    cells[at + 2] = vx * slow
+    cells[at + 3] = vy * slow
+    cells[at] += vx * slow * dt
+    cells[at + 1] += vy * slow * dt
+}
+
+/// Carries a cell along with the plasma, which a moving pointer stirs and a ripple pushes out, and tumbles it.
+priv fn drift(mut cells: [f32], i: u64, w: World, dt: f32) {
+    let at = i * CELL
+    let near = cells[at + 7]
+    let x = cells[at]
+    let y = cells[at + 1]
+    let (u, v) = swirl(x, y, w.time)
+    let rate: f32 = 1.2
+    if w.present && w.held < 0.0 {
+        let reach = w.radius * 3.6
+        let dx = x - w.x
+        let dy = y - w.y
+        let d = length(dx, dy)
+        if d < reach {
+            let close = 1.0 - d * d / (reach * reach)
+            // A pointer at rest lets cells come close enough to grab.
+            let pull = close * close * std.num.min<f32>(1.0, length(w.vx, w.vy) / 160.0)
+            let out = pull * length(w.vx, w.vy) * 0.25 / std.num.max<f32>(d, 1.0)
+            u += w.vx * pull * 0.5 + dx * out
+            v += w.vy * pull * 0.5 + dy * out
+            rate += pull * 8.0
+        }
+    }
+    // Far cells seem to move less.
+    let pace = 0.45 + 0.55 * near
+    let k = std.num.min<f32>(1.0, dt * rate)
+    let vx = cells[at + 2] + (u * pace - cells[at + 2]) * k
+    let vy = cells[at + 3] + (v * pace - cells[at + 3]) * k
+    if w.ripple_age < RIPPLE_LIFE {
+        let dx = x - w.ripple_x
+        let dy = y - w.ripple_y
+        let d = std.num.max<f32>(1.0, length(dx, dy))
+        let behind = (w.ripple_age * RIPPLE_SPEED - d) / 60.0
+        if behind > -1.0 && behind < 1.0 {
+            let kick = (1.0 - behind * behind) * (1.0 - w.ripple_age / RIPPLE_LIFE) * 3400.0 * pace * dt / d
+            vx += dx * kick
+            vy += dy * kick
+            // The front squeezes a cell the way it is going.
+            let squeeze = 26.0 * dt / (d * d)
+            cells[at + 10] -= (dx * dx - dy * dy) * squeeze
+            cells[at + 11] -= 2.0 * dx * dy * squeeze
+        }
+    }
+    cells[at + 2] = vx
+    cells[at + 3] = vy
+    let margin = w.radius * 1.2
+    cells[at] = wrap(x + vx * dt, w.width, margin)
+    cells[at + 1] = wrap(y + vy * dt, w.height, margin)
+    let way: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+    cells[at + 5] += way * (0.16 + length(vx, vy) * 0.007) * dt
+    cells[at + 6] += way * 0.09 * dt
+}
+
+/// Lets the membrane spring back like jelly, while speed draws it out.
+priv fn wobble(mut cells: [f32], at: u64, dt: f32) {
+    let vx = cells[at + 2]
+    let vy = cells[at + 3]
+    let fast = length(vx, vy)
+    let draw = if fast > 1.0 { std.num.min<f32>(0.32, fast * 0.0005) / (fast * fast) } else { 0.0 }
+    let a = (vx * vx - vy * vy) * draw
+    let b = 2.0 * vx * vy * draw
+    let calm = std.num.max<f32>(0.0, 1.0 - 5.0 * dt)
+    cells[at + 10] = (cells[at + 10] + (a - cells[at + 8]) * 210.0 * dt) * calm
+    cells[at + 11] = (cells[at + 11] + (b - cells[at + 9]) * 210.0 * dt) * calm
+    cells[at + 8] += cells[at + 10] * dt
+    cells[at + 9] += cells[at + 11] * dt
+    let size = length(cells[at + 8], cells[at + 9])
+    if size > 0.4 {
+        cells[at + 8] *= 0.4 / size
+        cells[at + 9] *= 0.4 / size
+    }
+}
+
+/// Moves a cell by (dx, dy), and dents it on that side.
+priv fn press(mut cells: [f32], at: u64, dx: f32, dy: f32) {
+    let d = length(dx, dy)
+    if d < 0.0001 { return }
+    cells[at] += dx
+    cells[at + 1] += dy
+    let dent = std.num.min<f32>(0.5, d / cells[at + 4] * 5.0) / (d * d)
+    cells[at + 10] -= (dx * dx - dy * dy) * dent
+    cells[at + 11] -= 2.0 * dx * dy * dent
+}
+
+/// Pushes cells apart where they are about as near as each other. They may overlap a little, as they do on a slide.
+priv fn separate(mut cells: [f32], w: World) {
+    let count = cells.len() / CELL
+    for i in 0..count {
+        let a = i * CELL
+        for j in i + 1..count {
+            let b = j * CELL
+            let holding = i.to_f32() == w.held || j.to_f32() == w.held
+            // A held cell pushes every other, however far.
+            if cells[b + 7] - cells[a + 7] > 0.35 && !holding { continue }
+            let dx = cells[a] - cells[b]
+            let dy = cells[a + 1] - cells[b + 1]
+            let room = (cells[a + 4] + cells[b + 4]) * 0.84
+            let d = length(dx, dy)
+            if d >= room || d < 0.01 { continue }
+            let push = (room - d) * (if holding { 0.3 } else { 0.1 }) / d
+            if i.to_f32() != w.held { press(mut cells, a, dx * push, dy * push) }
+            if j.to_f32() != w.held { press(mut cells, b, -dx * push, -dy * push) }
+        }
+    }
+}
+
+/// Half the thickness of a resting red cell at `q`, the square of the distance from its axis, by Evans and
+/// Fung's measured curve. The cell's radius is 1.
+priv fn half_height(q: f32) -> f32 {
+    if q >= 1.0 { return 0.0 }
+    std.f32.sqrt(1.0 - q) * (0.1035 + 1.0015 * q - 0.5615 * q * q)
+}
+
+/// The order in which an 8 x 8 block of pixels lights up, as Bayer laid it out.
+priv const BAYER: [u8; 64] = [
+    0, 32, 8, 40, 2, 34, 10, 42,
+    48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44, 4, 36, 14, 46, 6, 38,
+    60, 28, 52, 20, 62, 30, 54, 22,
+    3, 35, 11, 43, 1, 33, 9, 41,
+    51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47, 7, 39, 13, 45, 5, 37,
+    63, 31, 55, 23, 61, 29, 53, 21,
+]
+
+/// Four tones: black, dark red, red, and a hot pink where rims cross.
+priv fn shade(glare: f32, col: u64, row: u64) -> (u8, u8, u8) {
+    let threshold = (BAYER[(row & 7) * 8 + (col & 7)].to_f32() + 0.5) / 64.0
+    // Dark red gives way to red early, so that rims stand out.
+    let level = if glare < 0.22 { glare / 0.22 } else if glare < 0.75 { 1.0 + (glare - 0.22) / 0.53 } else { 2.0 + (glare - 0.75) / 0.9 }
+    let tone = std.num.min<f32>(level, 3.0) + threshold
+    if tone >= 3.0 { (255, 176, 166) } else if tone >= 2.0 { (255, 53, 70) } else if tone >= 1.0 { (122, 18, 32) } else { (9, 9, 9) }
+}
+
+/// Draws the cells into `cols` x `rows` RGBA pixels, each `pixel` CSS pixels wide. They go dark towards the menu, a box
+/// given by its middle and half its size, so that its words stay clear. A width of 0 means there is none.
+@export("cells_draw")
+pub fn draw(mut out: [u8], cells: [f32], membrane: [f32], parts: [f32], world: [f32], cols: u32, rows: u32, pixel: f32, menu_x: f32, menu_y: f32, menu_rx: f32, menu_ry: f32) {
+    let w = World.from_slice(world)
+    let count = cols.to_u64() * rows.to_u64()
+    let glow: Vec<f32> = Vec.filled(count, 0.0)
+    let light = glow.slice_mut(0, count)
+    for i in 0..cells.len() / CELL {
+        let near = cells[i * CELL + 7]
+        let lift: f32 = if i.to_f32() == w.held { 1.7 } else if i.to_f32() == w.hovered { 1.4 } else { 1.0 }
+        light_cell(mut light, cells[i * CELL..(i + 1) * CELL], w, cols, rows, pixel, (0.28 + 0.72 * near * near) * lift)
+    }
+    if menu_rx > 0.0 { dim(mut light, menu_x, menu_y, menu_rx, menu_ry, cols, rows, pixel) }
+    light_membrane(mut light, membrane, w, cols, rows, pixel)
+    for i in 0..parts.len() / PART { light_part(mut light, parts[i * PART..(i + 1) * PART], w, cols, rows, pixel) }
+    if w.ripple_age < RIPPLE_LIFE { light_ripple(mut light, w, cols, rows, pixel) }
+    for i in 0..count {
+        let (r, g, b) = shade(light[i], i % cols.to_u64(), i / cols.to_u64())
+        out[i * 4] = r
+        out[i * 4 + 1] = g
+        out[i * 4 + 2] = b
+        out[i * 4 + 3] = 255
+    }
+    if w.present { haunt(mut out, light, w, cols, rows, pixel) }
+}
+
+/// Takes the light away round a box, all of it at the box and none from `reach` on.
+priv fn dim(mut light: [f32], x: f32, y: f32, rx: f32, ry: f32, cols: u32, rows: u32, pixel: f32) {
+    let reach: f32 = 110.0
+    for row in pixels(y - ry - reach, pixel, rows)..pixels(y + ry + reach, pixel, rows) {
+        let down = (row.to_f32() + 0.5) * pixel - y
+        let below = std.num.max<f32>(0.0, std.num.max<f32>(down, -down) - ry)
+        for col in pixels(x - rx - reach, pixel, cols)..pixels(x + rx + reach, pixel, cols) {
+            let across = (col.to_f32() + 0.5) * pixel - x
+            let beside = std.num.max<f32>(0.0, std.num.max<f32>(across, -across) - rx)
+            let t = std.num.min<f32>(1.0, length(beside, below) / reach)
+            light[row.to_u64() * cols.to_u64() + col.to_u64()] *= t * t * (3.0 - 2.0 * t)
+        }
+    }
+}
+
+priv fn pixels(v: f32, pixel: f32, most: u32) -> u32 { std.num.clamp<f32>(v / pixel, 0.0, most.to_f32()).to_u32() }
+
+/// Lit edges near the pointer give off a halo that wavers like breath. It is a smooth haze over the dithered picture,
+/// because dithering it as well would scatter dots all round.
+priv fn haunt(mut out: [u8], light: [f32], w: World, cols: u32, rows: u32, pixel: f32) {
+    let reach: f32 = 250.0
+    let left = pixels(w.x - reach, pixel, cols)
+    let right = pixels(w.x + reach, pixel, cols)
+    let top = pixels(w.y - reach, pixel, rows)
+    let bottom = pixels(w.y + reach, pixel, rows)
+    if left >= right || top >= bottom { return }
+    let wide = (right - left).to_u64()
+    let high = (bottom - top).to_u64()
+    let halo: Vec<f32> = Vec.filled(wide * high, 0.0)
+    for row in 0..high {
+        for col in 0..wide {
+            let x = ((left.to_u64() + col).to_f32() + 0.5) * pixel - w.x
+            let y = ((top.to_u64() + row).to_f32() + 0.5) * pixel - w.y
+            let close = 1.0 - (x * x + y * y) / (reach * reach)
+            if close <= 0.0 { continue }
+            let lit = light[(top.to_u64() + row) * cols.to_u64() + left.to_u64() + col]
+            // Each place wavers in its own time.
+            let waver = 0.8 + 0.2 * std.f32.sin(w.time * 1.7 + (x + w.x) * 0.021) * std.f32.cos(w.time * 1.1 - (y + w.y) * 0.027)
+            halo[row * wide + col] = std.num.clamp<f32>(lit - 0.2, 0.0, 0.9) * close * waver
+        }
+    }
+    // Two passes each way smear the light out, with a long faint tail.
+    for row in 0..high { smear(mut halo, row * wide, 1, wide) }
+    for col in 0..wide { smear(mut halo, col, wide, high) }
+    for row in 0..high {
+        for col in 0..wide {
+            let at = (top.to_u64() + row) * cols.to_u64() + left.to_u64() + col
+            let haze = std.num.min<f32>(0.5, halo[row * wide + col] * 2.2)
+            tint(mut out, at * 4, haze * 190.0)
+            tint(mut out, at * 4 + 1, haze * 18.0)
+            tint(mut out, at * 4 + 2, haze * 40.0)
+        }
+    }
+}
+
+priv fn tint(mut out: [u8], at: u64, by: f32) {
+    out[at] = std.num.min<f32>(255.0, out[at].to_f32() + by).to_u8()
+}
+
+/// Spreads a line of numbers over their neighbours on both sides, and keeps their sum.
+priv fn smear(mut line: [f32], from: u64, stride: u64, count: u64) {
+    let keep: f32 = 0.86
+    let ahead: f32 = 0.0
+    for i in 0..count {
+        let at = from + i * stride
+        ahead = ahead * keep + line[at] * (1.0 - keep)
+        line[at] = ahead
+    }
+    let back: f32 = 0.0
+    for i in 0..count {
+        let at = from + (count - 1 - i) * stride
+        back = back * keep + line[at] * (1.0 - keep)
+        line[at] = back
+    }
+}
+
+/// A thin ring of light at the ripple's front. It fades out towards the box.
+priv fn light_ripple(mut light: [f32], w: World, cols: u32, rows: u32, pixel: f32) {
+    let r = w.ripple_age * RIPPLE_SPEED
+    let fade = 1.0 - w.ripple_age / RIPPLE_LIFE
+    for row in pixels(w.ripple_y - r - 24.0, pixel, rows)..pixels(w.ripple_y + r + 24.0, pixel, rows) {
+        let y = (row.to_f32() + 0.5) * pixel
+        for col in pixels(w.ripple_x - r - 24.0, pixel, cols)..pixels(w.ripple_x + r + 24.0, pixel, cols) {
+            let x = (col.to_f32() + 0.5) * pixel
+            let off = (length(x - w.ripple_x, y - w.ripple_y) - r) / 24.0
+            if off >= 1.0 || off <= -1.0 { continue }
+            let gap = length(x - std.num.clamp<f32>(x, w.left, w.right), y - std.num.clamp<f32>(y, w.top, w.bottom))
+            light[row.to_u64() * cols.to_u64() + col.to_u64()] += (1.0 - off * off) * fade * fade * 0.42 * std.num.min<f32>(1.0, gap / 90.0)
+        }
+    }
+}
+
+/// The membrane is two rows of beads, like the two layers of fat molecules in a real one, with their tails between.
+priv fn light_membrane(mut light: [f32], membrane: [f32], w: World, cols: u32, rows: u32, pixel: f32) {
+    let mx = (w.left + w.right) * 0.5
+    let my = (w.top + w.bottom) * 0.5
+    let a = (w.right - w.left) * 0.5
+    let b = (w.bottom - w.top) * 0.5
+    let out_by = 34.0
+    // Beads sit at even steps along the edge, so count its length up to each spoke first.
+    let along: Vec<f32> = Vec.filled(SPOKES + 1, 0.0)
+    let total: f32 = 0.0
+    let px = mx + a
+    let py = my
+    for i in 1..SPOKES + 1 {
+        let turn = i.to_f32() * TAU / SPOKES.to_f32()
+        let cx = std.f32.cos(turn)
+        let cy = std.f32.sin(turn)
+        let still = 1.0 / cube_root(cube(cx / a) + cube(cy / b))
+        total += length(mx + cx * still - px, my + cy * still - py)
+        px = mx + cx * still
+        py = my + cy * still
+        along[i] = total
+    }
+    let beads = (total / 12.0).to_u32().to_f32()
+    for row in pixels(w.top - out_by, pixel, rows)..pixels(w.bottom + out_by, pixel, rows) {
+        for col in pixels(w.left - out_by, pixel, cols)..pixels(w.right + out_by, pixel, cols) {
+            let x = (col.to_f32() + 0.5) * pixel - mx
+            let y = (row.to_f32() + 0.5) * pixel - my
+            // Skip the inside, which is most of it.
+            if cube(x / a) + cube(y / b) < 0.42 { continue }
+            let d = length(x, y)
+            let wall = wall_at(w, x / d, y / d)
+            let at = spoke(x, y)
+            let off = (d - wall.reach - ring(membrane, 0, at)) * wall.slant
+            if off > 9.0 || off < -21.0 { continue }
+            let i = at.to_u64()
+            let arc = along[i] + (along[i + 1] - along[i]) * (at - i.to_f32())
+            let bead = 0.5 + 0.5 * std.f32.cos(arc / total * beads * TAU)
+            let outer = std.f32.exp(-off * off / 7.0)
+            let inner = std.f32.exp(-(off + 12.0) * (off + 12.0) / 7.0)
+            let tails = if off < 0.0 && off > -12.0 { 0.16 * bead } else { 0.0 }
+            let lx = w.lamp_x - mx - x
+            let ly = w.lamp_y - my - y
+            let far = std.num.max<f32>(1.0, length(lx, ly))
+            let lamp = 0.24 + 0.55 / (1.0 + far * far / 40000.0)
+            let touched = ring(membrane, 2, at)
+            light[row.to_u64() * cols.to_u64() + col.to_u64()] += ((outer + inner * 0.7) * (0.35 + 0.65 * bead) + tails) * (lamp + touched * 0.85)
+        }
+    }
+}
+
+/// A strand is a thin line with a slow wave running along it. It stretches on the move and settles again.
+priv fn light_strand(mut light: [f32], p: [f32], w: World, cols: u32, rows: u32, pixel: f32) {
+    let v = pull_of(p)
+    let rx = p[4] * v.by
+    for row in pixels(p[1] - 10.0, pixel, rows)..pixels(p[1] + 10.0, pixel, rows) {
+        for col in pixels(p[0] - rx - 6.0, pixel, cols)..pixels(p[0] + rx + 6.0, pixel, cols) {
+            let x = (col.to_f32() + 0.5) * pixel - p[0]
+            let off = (row.to_f32() + 0.5) * pixel - p[1] - 1.8 * std.f32.sin(x * 0.17 - w.time * 2.0)
+            let end = std.num.clamp<f32>((rx + 3.0 - std.num.max<f32>(x, -x)) / 6.0, 0.0, 1.0)
+            light[row.to_u64() * cols.to_u64() + col.to_u64()] += std.f32.exp(-off * off / 5.0) * end * (0.85 + p[10] * 0.5)
+        }
+    }
+}
+
+/// Parts are lit at the rim like everything else. The nucleus has pores in its rim, and grainy threads inside.
+priv fn light_part(mut light: [f32], p: [f32], w: World, cols: u32, rows: u32, pixel: f32) {
+    let rx = p[4]
+    let ry = p[5]
+    if rx < 3.0 || ry < 3.0 { return }
+    let kind = p[12]
+    let glow = p[10]
+    let v = pull_of(p)
+    if kind == 3.0 { return light_strand(mut light, p, w, cols, rows, pixel) }
+    let reach_x = rx * 1.45 + 12.0
+    let reach_y = ry * 1.45 + 12.0
+    let lx = w.lamp_x - p[0]
+    let ly = w.lamp_y - p[1]
+    let far = std.num.max<f32>(1.0, length(lx, ly))
+    lx /= far
+    ly /= far
+    let lamp = 0.75 + 0.5 / (1.0 + far * far / 60000.0)
+    // The pores wander round.
+    let turn = w.time * 0.05
+    for row in pixels(p[1] - reach_y, pixel, rows)..pixels(p[1] + reach_y, pixel, rows) {
+        for col in pixels(p[0] - reach_x, pixel, cols)..pixels(p[0] + reach_x, pixel, cols) {
+            let (x, y) = stretch(v, 1.0 / v.by, (col.to_f32() + 0.5) * pixel - p[0], (row.to_f32() + 0.5) * pixel - p[1])
+            let ex = x / rx
+            let ey = y / ry
+            let q = std.num.max<f32>(0.001, length(ex, ey))
+            let cx = ex / q
+            let cy = ey / q
+            // From here in to the edge, in pixels: negative inside.
+            let off = (q - edge(p, w.time, cx, cy)) / std.num.max<f32>(0.0001, length(cx / rx, cy / ry))
+            if off > 14.0 { continue }
+            let side = 0.5 + 0.5 * (cx * lx + cy * ly)
+            let rim = std.f32.exp(-off * off / (if kind == 0.0 { 6.0 } else { 5.0 }))
+            let bright = (0.16 + 0.5 * side * side) * lamp + glow * 0.5
+            let sum = rim * bright
+            if off > 0.0 { sum += (1.0 - off / 14.0) * (1.0 - off / 14.0) * (0.03 + glow * 0.14) }
+            if off < 0.0 {
+                if kind == 0.0 {
+                    let angle = std.f32.atan2(cy, cx)
+                    let pores = 0.5 + 0.5 * std.f32.cos((angle + turn) * 34.0)
+                    let second = std.f32.exp(-(off + 9.0) * (off + 9.0) / 6.0)
+                    sum = rim * bright * (0.4 + 0.6 * pores) + second * bright * 0.6 * (0.4 + 0.6 * pores)
+                    // Threads, thickest by the rim and gone in the middle, where the words are.
+                    let t = w.time * 0.12
+                    let fold = std.f32.sin(x * 0.052 + 2.0 * std.f32.sin(y * 0.027 + t)) + std.f32.sin(y * 0.061 - 1.8 * std.f32.sin(x * 0.031 - t))
+                    let thread = std.num.max<f32>(0.0, 1.0 - std.num.max<f32>(fold, -fold) * 1.5)
+                    let out = std.num.clamp<f32>((q - 0.5) * 2.2, 0.0, 1.0)
+                    if off < -12.0 { sum += out * (thread * 0.13 + 0.012) * (0.5 + side) * (1.0 + glow) }
+                } else {
+                    let deep = std.num.max<f32>(0.0, 1.0 + off / 13.0)
+                    sum += deep * deep * (0.05 + 0.09 * side + glow * 0.1)
+                }
+            }
+            light[row.to_u64() * cols.to_u64() + col.to_u64()] += sum
+        }
+    }
+}
+
+priv fn light_cell(mut light: [f32], c: [f32], w: World, cols: u32, rows: u32, pixel: f32, strength: f32) {
+    let r = c[4]
+    // The cell's axis, and two directions across it.
+    let st = std.f32.sin(c[5])
+    let ct = std.f32.cos(c[5])
+    let sp = std.f32.sin(c[6])
+    let cp = std.f32.cos(c[6])
+    // Its outline is an ellipse this narrow.
+    let narrow = std.f32.sqrt(ct * ct + 0.12 * st * st)
+    // Light comes from the lamp, and is stronger near it.
+    let lx = w.lamp_x - c[0]
+    let ly = w.lamp_y - c[1]
+    let far = std.num.max<f32>(1.0, length(lx, ly))
+    lx /= far
+    ly /= far
+    let power = strength * (0.85 + 0.7 / (1.0 + far * far / 70000.0))
+    let reach = r * 1.6
+    for row in pixels(c[1] - reach, pixel, rows)..pixels(c[1] + reach + pixel, pixel, rows) {
+        for col in pixels(c[0] - reach, pixel, cols)..pixels(c[0] + reach + pixel, pixel, cols) {
+            let sx = ((col.to_f32() + 0.5) * pixel - c[0]) / r
+            let sy = ((row.to_f32() + 0.5) * pixel - c[1]) / r
+            // Undo the stretch.
+            let x = sx * (1.0 - c[8]) - sy * c[9]
+            let y = sy * (1.0 + c[8]) - sx * c[9]
+            let q = x * x + y * y
+            if q > 1.8 { continue }
+            let along = x * cp + y * sp
+            let b = y * cp - x * sp
+            let at = row.to_u64() * cols.to_u64() + col.to_u64()
+            let hit = if q < 1.0 { surface(along * ct, b, along * st, st, ct, std.f32.sqrt(1.0 - q)) } else { Hit { hit: false, a: 0.0, b: 0.0, h: 0.0 } }
+            if hit.hit {
+                // Turn the surface's direction back to the page's frame.
+                let flat = hit.a * ct + hit.h * st
+                let nx = flat * cp - hit.b * sp
+                let ny = flat * sp + hit.b * cp
+                let nz = std.num.clamp<f32>(hit.h * ct - hit.a * st, 0.0, 1.0)
+                let side = 0.5 + 0.5 * (nx * lx + ny * ly)
+                let edge = 1.0 - nz
+                // The body catches a little of the light too, which gives it its dished shape.
+                let body = std.num.max<f32>(0.0, (nx * lx + ny * ly) * 0.8 + nz * 0.25 - 0.12)
+                light[at] += power * (0.02 + body * 0.42 + edge * std.f32.sqrt(edge) * (0.22 + 1.5 * side * side))
+            } else {
+                // A soft bloom just outside the outline.
+                let e = std.f32.sqrt(along * along / (narrow * narrow) + b * b)
+                let m = std.num.max<f32>(0.0, 1.0 - (e - 1.0) * narrow * 3.2)
+                let side = 0.5 + 0.5 * (x * lx + y * ly)
+                if e > 1.0 { light[at] += power * m * m * m * (0.02 + 0.3 * side * side) }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Hit { hit: bool, a: f32, b: f32, h: f32 }
+
+/// Follows a line of sight down from height `reach` until it meets the cell, and gives the surface's direction there.
+priv fn surface(a0: f32, b: f32, h0: f32, st: f32, ct: f32, reach: f32) -> Hit {
+    // A point z above the page is at a0 - z * st, b, h0 + z * ct. Skip to where that comes within the
+    // cell's greatest half height.
+    let top = reach
+    let bottom = -reach
+    let steep = std.num.max<f32>(ct, -ct)
+    if steep > 0.01 {
+        let middle = -h0 / ct
+        top = std.num.min<f32>(top, middle + 0.36 / steep)
+        bottom = std.num.max<f32>(bottom, middle - 0.36 / steep)
+    }
+    if top <= bottom { return Hit { hit: false, a: 0.0, b: 0.0, h: 0.0 } }
+    let stride = (top - bottom) / 14.0
+    let z = top
+    for _ in 0..15 {
+        if inside(a0 - z * st, b, h0 + z * ct) {
+            let lo = z
+            let hi = z + stride
+            for _ in 0..5 {
+                let mid = (lo + hi) * 0.5
+                if inside(a0 - mid * st, b, h0 + mid * ct) { lo = mid } else { hi = mid }
+            }
+            let a = a0 - lo * st
+            let h = h0 + lo * ct
+            let q = a * a + b * b
+            // How the half height changes with q gives the slope.
+            let slope = (half_height(q + 0.01) - half_height(std.num.max<f32>(0.0, q - 0.01))) / 0.02
+            let na = -2.0 * a * slope
+            let nb = -2.0 * b * slope
+            let nh: f32 = if h < 0.0 { -1.0 } else { 1.0 }
+            let size = std.f32.sqrt(na * na + nb * nb + 1.0)
+            return Hit { hit: true, a: na / size, b: nb / size, h: nh / size }
+        }
+        z -= stride
+    }
+    Hit { hit: false, a: 0.0, b: 0.0, h: 0.0 }
+}
+
+priv fn inside(a: f32, b: f32, h: f32) -> bool {
+    let q = a * a + b * b
+    let t = half_height(q)
+    h < t && h > -t
+}
+
+/// Draws an arrow from (x0, y0) to (x1, y1) into its own see-through picture, which lies over an image. `grown` goes
+/// from 0 to 1 as it reaches out. Its tail bends and sways, and its tip always points straight at the target.
+@export("cells_arrow")
+pub fn arrow(mut out: [u8], cols: u32, rows: u32, pixel: f32, x0: f32, y0: f32, x1: f32, y1: f32, bend: f32, grown: f32, time: f32) {
+    let whole = std.num.max<f32>(1.0, length(x1 - x0, y1 - y0))
+    let ux = (x1 - x0) / whole
+    let uy = (y1 - y0) / whole
+    let far = whole * grown
+    let head = std.num.min<f32>(25.0, far * 0.6)
+    for i in 0..cols.to_u64() * rows.to_u64() {
+        out[i * 4 + 3] = 0
+        if far < 4.0 { continue }
+        let x = ((i % cols.to_u64()).to_f32() + 0.5) * pixel - x0
+        let y = ((i / cols.to_u64()).to_f32() + 0.5) * pixel - y0
+        let s = x * ux + y * uy
+        if s < -8.0 || s > far { continue }
+        let t = std.num.clamp<f32>(s / far, 0.0, 1.0)
+        // Both the bend and the sway are level at the tip.
+        let level = (1.0 - t) * (1.0 - t)
+        let across = y * ux - x * uy - level * (t * 6.75 * bend * grown + 7.0 * t * std.f32.sin(s * 0.09 - time * 3.0))
+        let side = std.num.max<f32>(across, -across)
+        let behind = far - s
+        // The head is a rounded barb whose wings sweep back past the end of the shaft.
+        let back = std.num.clamp<f32>(behind / head, 0.0, 1.0)
+        let wing = head * (0.44 * back + 0.26 * std.f32.sqrt(back))
+        let notch = behind - head * 0.62 - side * 0.6
+        // The foot widens into the rim that it grows from, like a drop about to part.
+        let shaft = 5.8 - 2.0 * t + 9.0 * std.f32.exp(-std.num.max<f32>(s, 0.0) / 5.0) * std.num.min<f32>(1.0, grown * 2.0)
+        let off = if notch < 0.0 { side - wing } else { std.num.min<f32>(side - shaft, length(notch, std.num.max<f32>(0.0, side - wing))) }
+        // The rim curves away under the foot.
+        if off > 0.0 || s < -1.5 - side * side / 76.0 { continue }
+        // Drops of light run along it to the tip.
+        let run = 0.5 + 0.5 * std.f32.sin(s * 0.16 - time * 7.0)
+        let (r, g, b) = shade(0.62 + 0.5 * run, i % cols.to_u64(), i / cols.to_u64())
+        out[i * 4] = r
+        out[i * 4 + 1] = g
+        out[i * 4 + 2] = b
+        out[i * 4 + 3] = 255
+    }
+}

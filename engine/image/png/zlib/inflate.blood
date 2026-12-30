@@ -1,0 +1,307 @@
+/// General multi-symbol DEFLATE inflate loops and `inflate_rows` for `zlib.blood`.
+namespace image.png
+
+@overflow(wrap)
+priv fn copy_match_gen(mut dst: [u8], pos: u64, distance: u64, length: u64) {
+    let end = pos + length
+    let at = pos
+    if distance == 1 && length >= 16 && at + 16 <= dst.len() {
+        let lane = std.simd.u8x16.splat(dst[pos - 1])
+        while at + 16 <= end {
+            std.simd.u8x16.store(lane, mut dst, at)
+            at += 16
+        }
+    } else {
+        let stride = distance
+        while stride < 16 && at < end {
+            let stop = std.num.min<u64>(end, at + stride)
+            while at < stop { dst[at] = dst[at - distance]; at += 1 }
+            stride *= 2
+        }
+        while at < end && at + 16 <= dst.len() {
+            std.simd.u8x16.store(std.simd.u8x16.load(dst, at - stride), mut dst, at)
+            at += 16
+        }
+    }
+    while at < end { dst[at] = dst[at - distance]; at += 1 }
+}
+
+/// Fast non-failing multi-symbol DEFLATE inner loop.
+/// Returns 0 = finish in tail, 1 = EOB, 2 = malformed.
+@overflow(wrap)
+priv fn decode_gen_fast(body: [u8], lit: [u32], dist: [u32], window: u64, expected: u64, mut b: FastBits, mut pos_io: u64, mut out: [u8]) -> u8 {
+    if body.len() < 16 || expected < 288 || out.len() < expected + 16 || lit.len() < GEN_LIT_CAP || dist.len() < GEN_DIST_CAP {
+        return 0
+    }
+    let in_safe = body.len() - 16
+    let out_safe = expected - 288
+    let at = b.at
+    let buf = b.buf
+    let cnt = b.cnt
+    let pos = pos_io
+    while at <= in_safe && pos <= out_safe {
+        buf |= std.bytes.load_u64_le(body, at) << (cnt & 63)
+        at += (63 - cnt) >> 3
+        cnt |= 56
+        // Up to 5 multi-symbol literal lookups: <= 55 bits, <= 15 bytes.
+        let e = lit[buf & GEN_LIT_MASK]
+        if (e & GNL_CNT_MASK) != 0u32 {
+            std.bytes.store_u32_le_slice(mut out, pos, e >> 8)
+            pos += ((e >> 6) & 3u32).to_u64()
+            buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+            e = lit[buf & GEN_LIT_MASK]
+            if (e & GNL_CNT_MASK) != 0u32 {
+                std.bytes.store_u32_le_slice(mut out, pos, e >> 8)
+                pos += ((e >> 6) & 3u32).to_u64()
+                buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+                e = lit[buf & GEN_LIT_MASK]
+                if (e & GNL_CNT_MASK) != 0u32 {
+                    std.bytes.store_u32_le_slice(mut out, pos, e >> 8)
+                    pos += ((e >> 6) & 3u32).to_u64()
+                    buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+                    e = lit[buf & GEN_LIT_MASK]
+                    if (e & GNL_CNT_MASK) != 0u32 {
+                        std.bytes.store_u32_le_slice(mut out, pos, e >> 8)
+                        pos += ((e >> 6) & 3u32).to_u64()
+                        buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+                        e = lit[buf & GEN_LIT_MASK]
+                        if (e & GNL_CNT_MASK) != 0u32 {
+                            std.bytes.store_u32_le_slice(mut out, pos, e >> 8)
+                            pos += ((e >> 6) & 3u32).to_u64()
+                            buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        // Refill so >= 56 bits are available (covers 15+5+15+13 = 48 bits max).
+        if cnt < 48 {
+            buf |= std.bytes.load_u64_le(body, at) << (cnt & 63)
+            at += (63 - cnt) >> 3
+            cnt |= 56
+        }
+        if (e & GNL_KIND_MASK) == GNL_SUB {
+            buf >>= GEN_LIT_BITS; cnt -= GEN_LIT_BITS
+            e = lit[(e >> 14).to_u64() + (buf & 15)]
+            if (e & GNL_CNT_MASK) != 0u32 {
+                out[pos] = (e >> 8).to_u8()
+                pos += 1
+                buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+                continue
+            }
+        }
+        let kind = e & GNL_KIND_MASK
+        if kind == GNL_EOB {
+            buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+            b = FastBits { at, buf, cnt }
+            pos_io = pos
+            return 1
+        }
+        if kind == GNL_BAD { return 2 }
+        let lex = ((e >> 10) & 15u32).to_u64()
+        let lbase = (e >> 14).to_u64()
+        buf >>= (e & 63u32).to_u64(); cnt -= (e & 15u32).to_u64()
+        let length = lbase + (buf & ((1u64 << lex) - 1))
+        buf >>= lex; cnt -= lex
+        let de = dist[buf & GEN_DIST_MASK]
+        if (de & GNL_KIND_MASK) == GNL_SUB {
+            buf >>= GEN_DIST_BITS; cnt -= GEN_DIST_BITS
+            de = dist[(de >> 14).to_u64() + (buf & 31)]
+        }
+        if (de & GNL_KIND_MASK) == GNL_BAD { return 2 }
+        let dex = ((de >> 10) & 15u32).to_u64()
+        let dbase = (de >> 14).to_u64()
+        buf >>= (de & 63u32).to_u64(); cnt -= (de & 15u32).to_u64()
+        let distance = dbase + (buf & ((1u64 << dex) - 1))
+        buf >>= dex; cnt -= dex
+        if distance == 0 || distance > pos || distance > window { return 2 }
+        if distance >= 8 && length <= 8 {
+            std.bytes.store_u64_le_slice(mut out, pos, std.bytes.load_u64_le(out, pos - distance))
+        } else if distance >= 16 && length <= 32 {
+            std.simd.u8x16.store(std.simd.u8x16.load(out, pos - distance), mut out, pos)
+            if length > 16 {
+                std.simd.u8x16.store(std.simd.u8x16.load(out, pos + 16 - distance), mut out, pos + 16)
+            }
+        } else {
+            copy_match_gen(mut out, pos, distance, length)
+        }
+        pos += length
+    }
+    b = FastBits { at, buf, cnt }
+    pos_io = pos
+    0
+}
+
+/// Fast single-symbol DEFLATE inner loop for high-entropy blocks where an 11-bit
+/// root rarely packs 2 literals. Uses constant-offset byte stores (no `pos`
+/// dependency and no 4-byte store bounds check) with 4-way unroll.
+/// Fast single-symbol DEFLATE inner loop for high-entropy blocks where an 11-bit
+/// root rarely packs 2 literals. Non-wrapping bounds eliminate hot-loop traps;
+/// 5-way unroll consumes at most 5 * 11 = 55 <= 56 bits per refill.
+priv fn decode_gen_single(body: [u8], base: [u32], lit: [u32], dist: [u32], window: u64, expected: u64, mut b: FastBits, mut pos_io: u64, mut out: [u8]) -> u8 {
+    if body.len() < 16 || expected < 288 || out.len() < expected + 16 || base.len() < GEN_LIT_SIZE || lit.len() < GEN_LIT_CAP || dist.len() < GEN_DIST_CAP {
+        return 0
+    }
+    let in_safe = body.len() - 16
+    let out_safe = expected - 288
+    let at = b.at
+    let buf = b.buf
+    let cnt = b.cnt
+    let pos = pos_io
+    while at <= in_safe && pos <= out_safe {
+        buf |= std.bytes.load_u64_le(body, at) << (cnt & 63)
+        at += (63u64.wrapping_sub(cnt)) >> 3
+        cnt |= 56
+        let e = base[buf & GEN_LIT_MASK]
+        if (e & GNL_CNT_MASK) != 0u32 {
+            out[pos] = (e >> 8).to_u8()
+            buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+            e = base[buf & GEN_LIT_MASK]
+            if (e & GNL_CNT_MASK) != 0u32 {
+                out[pos + 1] = (e >> 8).to_u8()
+                buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+                e = base[buf & GEN_LIT_MASK]
+                if (e & GNL_CNT_MASK) != 0u32 {
+                    out[pos + 2] = (e >> 8).to_u8()
+                    buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+                    e = base[buf & GEN_LIT_MASK]
+                    if (e & GNL_CNT_MASK) != 0u32 {
+                        out[pos + 3] = (e >> 8).to_u8()
+                        buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+                        e = base[buf & GEN_LIT_MASK]
+                        if (e & GNL_CNT_MASK) != 0u32 {
+                            out[pos + 4] = (e >> 8).to_u8()
+                            buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+                            pos += 5
+                            continue
+                        }
+                        pos += 4
+                    } else {
+                        pos += 3
+                    }
+                } else {
+                    pos += 2
+                }
+            } else {
+                pos += 1
+            }
+        }
+        if cnt < 48 {
+            if at > in_safe + 8 { break }
+            buf |= std.bytes.load_u64_le(body, at) << (cnt & 63)
+            at += (63u64.wrapping_sub(cnt)) >> 3
+            cnt |= 56
+        }
+        if (e & GNL_KIND_MASK) == GNL_SUB {
+            buf >>= GEN_LIT_BITS; cnt = cnt.wrapping_sub(GEN_LIT_BITS)
+            e = lit[(e >> 14).to_u64() + (buf & 15)]
+            if (e & GNL_CNT_MASK) != 0u32 {
+                out[pos] = (e >> 8).to_u8()
+                pos += 1
+                buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+                continue
+            }
+        }
+        let kind = e & GNL_KIND_MASK
+        if kind == GNL_EOB {
+            buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+            b = FastBits { at, buf, cnt }
+            pos_io = pos
+            return 1
+        }
+        if kind == GNL_BAD { return 2 }
+        let lex = ((e >> 10) & 15u32).to_u64()
+        let lbase = (e >> 14).to_u64()
+        buf >>= (e & 63u32).to_u64(); cnt = cnt.wrapping_sub((e & 15u32).to_u64())
+        let length = lbase.wrapping_add(buf & ((1u64 << lex).wrapping_sub(1)))
+        buf >>= lex; cnt = cnt.wrapping_sub(lex)
+        let de = dist[buf & GEN_DIST_MASK]
+        if (de & GNL_KIND_MASK) == GNL_SUB {
+            buf >>= GEN_DIST_BITS; cnt = cnt.wrapping_sub(GEN_DIST_BITS)
+            de = dist[(de >> 14).to_u64() + (buf & 31)]
+        }
+        if (de & GNL_KIND_MASK) == GNL_BAD { return 2 }
+        let dex = ((de >> 10) & 15u32).to_u64()
+        let dbase = (de >> 14).to_u64()
+        buf >>= (de & 63u32).to_u64(); cnt = cnt.wrapping_sub((de & 15u32).to_u64())
+        let distance = dbase.wrapping_add(buf & ((1u64 << dex).wrapping_sub(1)))
+        buf >>= dex; cnt = cnt.wrapping_sub(dex)
+        if distance == 0 || distance > pos || distance > window || length > expected - pos { return 2 }
+        if distance >= 8 && length <= 8 && pos + 8 <= out.len() {
+            std.bytes.store_u64_le_slice(mut out, pos, std.bytes.load_u64_le(out, pos - distance))
+        } else if distance >= 16 && length <= 32 && pos + 32 <= out.len() {
+            std.simd.u8x16.store(std.simd.u8x16.load(out, pos - distance), mut out, pos)
+            if length > 16 {
+                std.simd.u8x16.store(std.simd.u8x16.load(out, pos + 16 - distance), mut out, pos + 16)
+            }
+        } else {
+            copy_match_gen(mut out, pos, distance, length)
+        }
+        pos += length
+    }
+    b = FastBits { at, buf, cnt }
+    pos_io = pos
+    0
+}
+
+/// Parse a dynamic DEFLATE block header (HLIT/HDIST/HCLEN and code lengths)
+/// into `lengths[0..hlit + hdist]`. Returns `(hlit, hdist, lit_mass)` where
+/// `lit_mass` is the Kraft probability mass of literal symbols `0..256` out of
+/// `32768`, or `.None` on malformed/truncated input.
+@overflow(wrap)
+pub fn read_dyn_lengths(body: [u8], mut b: FastBits, mut lengths: [u8; 320]) -> Option<(u64, u64, u32)> {
+    if b.cnt > 63u64 { return .None }
+    let hdr = match fast_take(body, mut b, 14u64) { .Some(v) => v, .None => return .None }
+    let hlit = (hdr & 31u64) + 257u64
+    let hdist = ((hdr >> 5u64) & 31u64) + 1u64
+    let hclen = ((hdr >> 10u64) & 15u64) + 4u64
+    if hlit > 286u64 || hdist > 30u64 { return .None }
+    let cl_lengths = [0u8; 19]
+    let cl_tbl = [0u16; 128]
+    for i in 0..hclen {
+        let v = match fast_take(body, mut b, 3u64) { .Some(x) => x.to_u8(), .None => return .None }
+        cl_lengths[std.compress.deflate.CL_ORDER[i].to_u64()] = v
+    }
+    if !build_cl_table(cl_lengths, mut cl_tbl) { return .None }
+    let total = hlit + hdist
+    let idx: u64 = 0u64
+    while idx < total {
+        if b.cnt < 7u64 { fast_refill(body, mut b) }
+        let ce = cl_tbl[b.buf & 127u64]
+        let cw = (ce & 15u16).to_u64()
+        let sym = (ce >> 4u16).to_u64()
+        if cw == 0u64 || cw > b.cnt { return .None }
+        b.buf >>= cw; b.cnt -= cw
+        if sym < 16u64 {
+            lengths[idx] = sym.to_u8()
+            idx += 1u64
+        } else if sym == 16u64 {
+            if idx == 0u64 { return .None }
+            let rep = match fast_take(body, mut b, 2u64) { .Some(v) => v + 3u64, .None => return .None }
+            if rep > total - idx { return .None }
+            let prev = lengths[idx - 1u64]
+            for k in 0..rep { lengths[idx + k] = prev }
+            idx += rep
+        } else if sym == 17u64 {
+            let rep = match fast_take(body, mut b, 3u64) { .Some(v) => v + 3u64, .None => return .None }
+            if rep > total - idx { return .None }
+            for k in 0..rep { lengths[idx + k] = 0u8 }
+            idx += rep
+        } else {
+            let rep = match fast_take(body, mut b, 7u64) { .Some(v) => v + 11u64, .None => return .None }
+            if rep > total - idx { return .None }
+            for k in 0..rep { lengths[idx + k] = 0u8 }
+            idx += rep
+        }
+    }
+    if lengths[256] == 0u8 { return .None }
+    let lit_mass: u32 = 0u32
+    for s in 0..256u64 {
+        let w = lengths[s].to_u32()
+        if w != 0u32 && w <= 15u32 {
+            lit_mass = lit_mass.wrapping_add(1u32 << (15u32 - w))
+        }
+    }
+    .Some((hlit, hdist, lit_mass))
+}

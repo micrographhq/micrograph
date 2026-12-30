@@ -1,0 +1,38 @@
+namespace server
+
+priv fn example(name: str, endpoint: str, prefix: str, path_style: bool) -> Bucket fails { BadBucket } {
+    let b = open_bucket(name, "us-east-1", endpoint, prefix, path_style)?
+    b.id = "AKIAIOSFODNN7EXAMPLE"
+    b.secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    b
+}
+
+// "GET Object" in docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
+test "signs Amazon's own example as Amazon does" {
+    let headers: Vec<(str, str)> = [("host", "examplebucket.s3.amazonaws.com"), ("range", "bytes=0-9"),
+        ("x-amz-content-sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), ("x-amz-date", "20130524T000000Z")]
+    let header = authorization(example("examplebucket", "", "", false)?, "/test.txt", headers, "20130524T000000Z")
+    assert header.ends_with("Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+    assert header.contains("Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,")
+}
+
+test "finds a bucket's address" {
+    assert example("images", "", "", false)?.base == "https://images.s3.us-east-1.amazonaws.com"
+    assert example("my.images", "", "", false)?.base == "https://s3.us-east-1.amazonaws.com/my.images"
+    assert example("images", "https://abc.r2.cloudflarestorage.com/", "", true)?.base == "https://abc.r2.cloudflarestorage.com/images"
+    assert example("images", "https://abc.r2.cloudflarestorage.com", "", false)?.base == "https://images.abc.r2.cloudflarestorage.com"
+    assert example("images", "http://127.0.0.1:9000", "a/b", false)?.base == "http://127.0.0.1:9000/images"
+    assert example("images", "", "a/b/", false)?.prefix == "a/b/"
+}
+
+test "refuses other addresses" {
+    for (name, endpoint, prefix) in [("", "", ""), ("a/b", "", ""), ("a", "http://example.com", ""), ("a", "http://127.example.com", ""), ("a", "https://user:pw@example.com", ""),
+        ("a", "https://example.com/path", ""), ("a", "https://example.com?x", ""), ("a", "ftp://example.com", ""), ("a", "a:b", ""), ("a", "", "../b"), ("a", "", "/b"), ("a", "", "b//")] {
+        let refused = try { let _ = open_bucket(name, "auto", endpoint, prefix, true)?; false } catch { BadBucket { .. } => true }
+        assert refused
+    }
+}
+
+test "escapes a key as S3 does" {
+    assert escape_key("odd/tea & 咖啡+(1)!*'~.jpg") == "/odd/tea%20%26%20%E5%92%96%E5%95%A1%2B%281%29%21%2A%27~.jpg"
+}

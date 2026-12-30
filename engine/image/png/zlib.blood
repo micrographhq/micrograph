@@ -1,0 +1,71 @@
+namespace image.png
+
+priv const GEN_LIT_BITS: u64 = 11
+pub const GEN_LIT_SIZE: u64 = 2048
+priv const GEN_LIT_MASK: u64 = 2047
+priv const GEN_LIT_SUB_SIZE: u64 = 16
+pub const GEN_LIT_CAP: u64 = 4608
+
+priv const GEN_DIST_BITS: u64 = 10
+priv const GEN_DIST_SIZE: u64 = 1024
+priv const GEN_DIST_MASK: u64 = 1023
+priv const GEN_DIST_SUB_SIZE: u64 = 32
+priv const GEN_DIST_CAP: u64 = 2048
+
+/// General inflate packed entry layout (32 bits):
+///   bits  0..=5 : bit width (bits 4..=5 are always 0, so `shrx` consumes `e` directly)
+///   bits  6..=7 : literal count (1..=3 for literals; 0 marks non-literal)
+///   bits  8..=31: for literals, 1..=3 packed output bytes (`sym0 | sym1<<8 | sym2<<16`)
+///   bits  8..=9 : for non-literals, kind (`0`=EOB, `1`=LEN/DIST, `2`=SUB, `3`=BAD)
+///   bits 10..=13: for LEN/DIST, extra bit count
+///   bits 14..=31: for LEN/DIST, base; for SUB, subtable offset
+priv const GNL_CNT_MASK: u32 = 0x00c0
+priv const GNL_KIND_MASK: u32 = 0x0300
+priv const GNL_TAG_MASK: u32 = 0x03c0
+priv const GNL_EOB: u32 = 0x0000
+priv const GNL_SYM: u32 = 0x0100
+priv const GNL_SUB: u32 = 0x0200
+pub const GNL_BAD: u32 = 0x0300
+
+@derive(Copy)
+pub struct FastBits { at: u64, buf: u64, cnt: u64 }
+
+/// Reverses the low `width` bits of `v`; delegates to [[std.compress.deflate.reverse_bits]].
+@inline
+@overflow(wrap)
+priv fn rev_bits16(v: u32, width: u32) -> u32 { std.compress.deflate.reverse_bits(v, width.to_u64()) }
+
+@inline
+@overflow(wrap)
+priv fn fast_refill(input: [u8], mut b: FastBits) {
+    if b.at <= input.len() && input.len() - b.at >= 8 {
+        b.buf |= std.bytes.load_u64_le(input, b.at) << (b.cnt & 63)
+        b.at += (63 - b.cnt) >> 3
+        b.cnt |= 56
+    } else if b.at <= input.len() {
+        while b.cnt < 56 && b.at < input.len() {
+            b.buf |= input[b.at].to_u64() << (b.cnt & 63)
+            b.at += 1
+            b.cnt += 8
+        }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn fast_take(input: [u8], mut b: FastBits, width: u64) -> Option<u64> {
+    if b.cnt < width {
+        fast_refill(input, mut b)
+        if b.cnt < width { return .None }
+    }
+    let value = b.buf & ((1u64 << width) - 1)
+    b.buf >>= width
+    b.cnt -= width
+    .Some(value)
+}
+
+@inline
+@overflow(trap)
+priv fn copy_bytes_slice(mut dst: [u8], dst_at: u64, src: [u8], src_at: u64, len: u64) {
+    if len > 0 { let _ = std.slice.copy_bytes(mut dst[dst_at..dst_at + len], src[src_at..src_at + len]) }
+}

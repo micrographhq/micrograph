@@ -1,0 +1,82 @@
+namespace image.jpeg
+
+priv fn png_u32(mut out: Vec<u8>, v: u64) {
+    out.push_bytes([(v >> 24).to_u8(), (v >> 16).to_u8(), (v >> 8).to_u8(), v.to_u8()])
+}
+
+priv fn png_chunk(mut out: Vec<u8>, tag: [u8], data: [u8]) {
+    png_u32(mut out, data.len())
+    let start = out.len()
+    out.push_bytes(tag)
+    out.push_bytes(data)
+    let crc = image.crc32(out[start..out.len()])
+    png_u32(mut out, crc.to_u64())
+}
+
+priv fn straight(v: u8, a: u8) -> u8 {
+    if a == 0 { return 0 }
+    if a == 255 { return v }
+    let alpha = a.to_i32()
+    clamp(255 - ((255 - v.to_i32()) * 255 + alpha / 2) / alpha)
+}
+
+/// PNG scanlines from upright RGB(A) or full-range JPEG planes. Sub filtering
+/// is byte-wise, so each channel only needs its previous sample.
+@overflow(wrap)
+pub fn png_output(planes: [Plane], o: u32, direct: bool, mixed: bool, profile: [u8]) -> Vec<u8> {
+    let w = if o >= 5 { planes[0].out_h } else { planes[0].out_w }
+    let h = if o >= 5 { planes[0].out_w } else { planes[0].out_h }
+    let alpha = planes.len() == 4
+    let channels: u64 = if alpha { 4 } else { 3 }
+    let row = w * channels
+    let raw: Vec<u8> = Vec.filled((row + 1) * h, 0)
+    for y in 0..h {
+        let from = y * (row + 1) + 1
+        raw[from - 1] = 1
+        let v = raw.slice_mut(from, from + row)
+        for c in 0..channels {
+            // A grey image has no colour planes.
+            if c >= planes.len() { for x in 0..w { v[x * channels + c] = 128 }; continue }
+            let p = planes[c]
+            let half: u64 = if !direct && (c == 1 || c == 2) { 1 } else { 0 }
+            let (start, dx, dy) = upright_steps(p.out_w, p.out_h, p.ring_stride.to_i64(), o)
+            let at = start + dy * (y >> half).to_i64()
+            let src: [u8] = p.outputs[0]
+            for x in 0..w { v[x * channels + c] = src[(at + dx * (x >> half).to_i64()).to_u64()] }
+        }
+        if !direct {
+            for x in 0..w {
+                let i = x * channels
+                let (r, g, b) = ycc_rgb(v[i].to_i32(), v[i + 1].to_i32(), v[i + 2].to_i32())
+                v[i] = r; v[i + 1] = g; v[i + 2] = b
+            }
+        }
+        if alpha && mixed {
+            for x in 0..w {
+                let i = x * 4
+                for c in 0..3u64 { v[i + c] = straight(v[i + c], v[i + 3]) }
+            }
+        }
+        // From the end, so that each byte's neighbour is still as it was.
+        let i = row
+        while i > channels { i -= 1; v[i] = v[i] - v[i - channels] }
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(b"\x89PNG\x0d\x0a\x1a\x0a")
+    let header: Vec<u8> = []
+    png_u32(mut header, w)
+    png_u32(mut header, h)
+    header.push_bytes([8, if alpha { 6 } else { 2 }, 0, 0, 0])
+    png_chunk(mut out, b"IHDR", header)
+    if profile.len() > 0 {
+        let icc: Vec<u8> = []
+        icc.push_bytes(b"ICC\x00\x00")
+        let packed = std.compress.deflate.deflate_zlib(profile)
+        icc.push_bytes(packed)
+        png_chunk(mut out, b"iCCP", icc)
+    }
+    let compressed = std.compress.deflate.deflate_zlib(raw)
+    png_chunk(mut out, b"IDAT", compressed)
+    png_chunk(mut out, b"IEND", [])
+    out
+}

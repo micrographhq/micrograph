@@ -1,0 +1,8 @@
+/// JPEG and WebP thumbnailer exported to WebAssembly and C.
+Package {
+    name: "thumb"
+    src: "."
+    caps: []
+    deps: [Dep { name: "image" }]
+    ffi: Ffi { symbols: ["thumb_*"] }
+}

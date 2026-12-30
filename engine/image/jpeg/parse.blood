@@ -1,0 +1,418 @@
+namespace image.jpeg
+
+priv fn need(data: [u8], at: u64, count: u64) fails { image.Error } {
+    if at > data.len || count > data.len - at { fail image.Error.Malformed }
+}
+
+priv fn read16(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 8) | data[at + 1].to_u32()
+}
+
+priv fn scan_count_allowed(count: u64) -> bool {
+    count <= 64
+}
+
+@inline
+@overflow(wrap)
+priv fn ff_mask(word: u64) -> u64 {
+    let y = ~word
+    (y - 0x0101010101010101) & ~y & 0x8080808080808080
+}
+
+priv fn scan_segments(data: [u8], mut at: u64, meta: Metadata, total: u64) -> Vec<Segment> fails { image.Error } {
+    let interval = meta.restart_interval
+    let max_segments = if interval == 0 { 1 } else { ceil_div(total.to_u32(), interval).to_u64() }
+    let segments: Vec<Segment> = []
+    let start = at
+    let ff32 = std.simd.u8x32.splat(0xffu8)
+    while at < data.len {
+        if at + 32 <= data.len {
+            let has32 = std.simd.boolx32.bitmask(std.simd.u8x32.load(data, at) == ff32)
+            if has32 == 0u32 { at += 32; continue }
+            at += has32.trailing_zeros().to_u64()
+        } else if at + 8 <= data.len {
+            let has = ff_mask(std.bytes.load_u64_le(data, at))
+            if has == 0 { at += 8; continue }
+            at += has.trailing_zeros() / 8
+        } else {
+            if data[at] != 0xff { at += 1; continue }
+        }
+        let marker_at = at
+        at += 1
+        while at < data.len && data[at] == 0xff { at += 1 }
+        if at >= data.len { fail image.Error.Malformed }
+        let marker = data[at]
+        if marker == 0 { at += 1; continue }
+        let restart = marker >= 0xd0 && marker <= 0xd7
+        if segments.len() == max_segments {
+            // Some scanners end the last full interval with RSTm. Only a marker may follow.
+            if marker_at != start || restart { fail .Malformed }
+            at = marker_at
+            return move segments
+        }
+        if marker_at == start { fail image.Error.Malformed }
+        if restart {
+            if interval == 0 || marker != 0xd0 + (segments.len() & 7).to_u8() || segments.len() >= 1_000_000 {
+                fail .Malformed
+            }
+            if segments.len() + 1 == max_segments && (meta.progressive || total % interval.to_u64() != 0) {
+                fail .Malformed
+            }
+            segments.push(Segment { start, end: marker_at })
+            at += 1
+            start = at
+            continue
+        }
+        at = marker_at
+        break
+    }
+    if at == data.len || segments.len() + 1 != max_segments { fail image.Error.Malformed }
+    segments.push(Segment { start, end: at })
+    move segments
+}
+
+priv fn parse_dqt(data: [u8], mut at: u64, end: u64, mut quants: Vec<[u16; 64]>, mut quant_present: Vec<bool>) fails { image.Error } {
+    while at < end {
+        let info = data[at]
+        at += 1
+        let precision = info >> 4
+        let table = info & 15
+        if table > 3 || precision > 1 { fail image.Error.Malformed }
+        let bytes = if precision == 0 { 1 } else { 2 }
+        if end - at < bytes * 64 { fail image.Error.Malformed }
+        need(data, at, bytes * 64)?
+        for i in 0..64 {
+            quants[table][ZIGZAG[i]] = if precision == 0 { data[at + i].to_u16() } else { read16(data, at + i * 2).to_u16() }
+        }
+        quant_present[table] = true
+        at += bytes * 64
+    }
+    if at != end { fail image.Error.Malformed }
+}
+
+priv fn dht_one(data: [u8], mut at: u64, end: u64, is_dc: bool, mut table: Huffman) fails { image.Error } {
+    table.counts = [0; 17]
+    table.symbols = []
+    table.present = true
+    let total: u64 = 0
+    let code: u32 = 0
+    for i in 0..16 {
+        let count = data[at + i]
+        if code + count.to_u32() >= 1u32 << (i + 1).to_u32() { fail image.Error.Malformed }
+        code = (code + count.to_u32()) << 1
+        table.counts[i + 1] = count
+        total += count.to_u64()
+    }
+    at += 16
+    if total > 256 || total > end - at { fail image.Error.Malformed }
+    table.symbols = data[at..at + total].to_vec()
+    build_prefix_opts(mut table, !is_dc)?
+    at += total
+    if is_dc {
+        for symbol in table.symbols {
+            if symbol > 15 { fail image.Error.Malformed }
+        }
+    }
+}
+
+priv fn parse_dht(data: [u8], mut at: u64, end: u64, mut dc: Vec<Huffman>, mut ac: Vec<Huffman>) fails { image.Error } {
+    while at < end {
+        if end - at < 17 { fail image.Error.Malformed }
+        need(data, at, 17)?
+        let info = data[at]
+        at += 1
+        let class = info >> 4
+        let id = info & 15
+        if class > 1 || id > 3 { fail image.Error.Malformed }
+        if class == 0 { dht_one(data, mut at, end, true, mut dc[id])? }
+        else { dht_one(data, mut at, end, false, mut ac[id])? }
+    }
+    if at != end { fail image.Error.Malformed }
+}
+
+/// Both inspection and decoding start after SOI and count markers across SOF.
+@derive(Copy)
+pub struct MarkerCursor {
+    at: u64 = 2,
+    markers: u64 = 0,
+}
+
+pub struct Tables {
+    quants: Vec<[u16; 64]>,
+    quant_present: Vec<bool>,
+    dc: Vec<Huffman>,
+    ac: Vec<Huffman>,
+}
+
+/// Only a decoder that has consumed SOF can hand off a frame.
+pub struct Frame {
+    priv cursor: MarkerCursor,
+    priv meta: Metadata,
+    priv components: Vec<Component>,
+    priv tables: Tables,
+}
+
+@derive(Copy)
+priv struct ComponentSpec { id: u8, h: u32, v: u32, tq: u32 }
+
+@derive(Copy)
+priv struct Sof { header: image.Header, specs: [ComponentSpec; 4] }
+
+@derive(Copy)
+pub struct Marker { code: u8, payload: u64, len: u64 }
+
+pub fn MarkerCursor.next_marker(mut cursor: MarkerCursor, data: [u8], caps: image.Caps) -> Marker fails { image.Error } {
+    let at = cursor.at
+    need(data, at, 2)?
+    // Some cameras and editors leave stray bytes between segments.
+    while at < data.len() && data[at] != 0xff { at += 1 }
+    while at < data.len() && data[at] == 0xff { at += 1 }
+    if at >= data.len() { fail image.Error.Malformed }
+    let code = data[at]
+    at += 1
+    if code == 0 || code == 0xd8 { fail image.Error.Malformed }
+    if code != 0xd9 {
+        if cursor.markers >= caps.max_chunks { fail image.Error.Malformed }
+        cursor.markers = cursor.markers + 1
+    }
+    if code == 0x01 || (code >= 0xd0 && code <= 0xd7) || code == 0xd9 {
+        cursor.at = at
+        return Marker { code, payload: at, len: 0 }
+    }
+    if (code >= 0x02 && code <= 0xbf) || code == 0xc8 || code == 0xdf || (code >= 0xf0 && code <= 0xfd) {
+        fail image.Error.Unsupported
+    }
+    need(data, at, 2)?
+    let size = read16(data, at).to_u64()
+    if size < 2 { fail image.Error.Malformed }
+    need(data, at, size)?
+    if code == 0xc3 || (code >= 0xc5 && code <= 0xc7) || (code >= 0xc9 && code <= 0xcf) || code == 0xde {
+        fail image.Error.Unsupported
+    }
+    cursor.at = at + size
+    Marker { code, payload: at + 2, len: size - 2 }
+}
+
+pub fn Tables.read_parameter(mut tables: Tables, data: [u8], marker: Marker, mut meta: Metadata) fails { image.Error } {
+    let payload = marker.payload
+    let end = payload + marker.len
+    if marker.code == 0xdb {
+        parse_dqt(data, mut payload, end, mut tables.quants, mut tables.quant_present)?
+    } else if marker.code == 0xc4 {
+        parse_dht(data, mut payload, end, mut tables.dc, mut tables.ac)?
+    } else if marker.code == 0xdd {
+        if marker.len != 2 { fail image.Error.Malformed }
+        meta.restart_interval = read16(data, payload)
+    } else if marker.code == 0xe0 && marker.len >= 5 && data[payload..payload + 5].eq(b"JFIF\x00") {
+        meta.has_jfif = true
+    } else if marker.code == 0xee && marker.len >= 12 && data[payload..payload + 5].eq(b"Adobe") {
+        meta.has_adobe = true
+        meta.adobe_transform = data[payload + 11]
+    }
+}
+
+pub fn Marker.is_sof(marker: Marker) -> bool { marker.code >= 0xc0 && marker.code <= 0xc2 }
+
+priv fn MarkerCursor.header_marker(mut cursor: MarkerCursor, data: [u8], caps: image.Caps) -> Marker fails { image.Error } {
+    let marker = cursor.next_marker(data, caps)?
+    if marker.code == 0xd9 || marker.code == 0xda { fail image.Error.Malformed }
+    marker
+}
+
+pub fn inspect_header(data: [u8], caps: image.Caps) -> image.Header fails { image.Error } {
+    let cursor = MarkerCursor {}
+    loop {
+        let marker = cursor.header_marker(data, caps)?
+        if marker.is_sof() { return parse_sof(data, marker, caps)?.header }
+    }
+}
+
+pub fn read_frame(data: [u8], caps: image.Caps) -> (image.Header, Frame) fails { image.Error } {
+    let cursor = MarkerCursor {}
+    let meta = Metadata { w: 0, h: 0, max_h: 1, max_v: 1, restart_interval: 0, adobe_transform: 0,
+        has_adobe: false, has_jfif: false, rgb_component_ids: false, scanned: 0, progressive: false }
+    let tables = Tables {
+        quants: [[0; 64], [0; 64], [0; 64], [0; 64]],
+        quant_present: [false, false, false, false],
+        dc: [Huffman.empty(), Huffman.empty(), Huffman.empty(), Huffman.empty()],
+        ac: [Huffman.empty(), Huffman.empty(), Huffman.empty(), Huffman.empty()],
+    }
+    let marker = loop {
+        let next = cursor.header_marker(data, caps)?
+        if next.is_sof() { break next }
+        tables.read_parameter(data, next, mut meta)?
+    }
+    let sof = parse_sof(data, marker, caps)?
+    let header = sof.header
+    meta.w = header.w
+    meta.h = header.h
+    meta.progressive = marker.code == 0xc2
+    meta.rgb_component_ids = header.channels == 3 && sof.specs[0].id == 'R' && sof.specs[1].id == 'G' && sof.specs[2].id == 'B'
+    let components: Vec<Component> = []
+    for i in 0..header.channels.to_u64() {
+        let spec = sof.specs[i]
+        if spec.h > meta.max_h { meta.max_h = spec.h }
+        if spec.v > meta.max_v { meta.max_v = spec.v }
+        components.push(Component {
+            id: spec.id, h: spec.h, v: spec.v, tq: spec.tq,
+            actual_x: 0, actual_y: 0, alloc_x: 0, alloc_y: 0, quant: [0; 64], quant_latched: false, coeffs: [], plane: [],
+        })
+    }
+    (header, Frame { cursor, meta, components: move components, tables: move tables })
+}
+
+priv fn parse_sof(data: [u8], marker: Marker, caps: image.Caps) -> Sof fails { image.Error } {
+    let at = marker.payload
+    if marker.len < 6 { fail image.Error.Malformed }
+    if data[at] != 8 { fail image.Error.Unsupported }
+    let count = data[at + 5]
+    if count != 1 && count != 3 && count != 4 { fail image.Error.Unsupported }
+    if marker.len != 6 + count.to_u64() * 3 { fail image.Error.Malformed }
+    let specs = [ComponentSpec { id: 0, h: 0, v: 0, tq: 0 }; 4]
+    for i in 0..count.to_u64() {
+        let component = at + 6 + i * 3
+        let id = data[component]
+        let sampling = data[component + 1]
+        let h = (sampling >> 4).to_u32()
+        let v = (sampling & 15).to_u32()
+        let tq = data[component + 2].to_u32()
+        if h == 0 || h > 4 || v == 0 || v > 4 || tq > 3 { fail image.Error.Malformed }
+        for j in 0..i {
+            if specs[j].id == id { fail image.Error.Malformed }
+        }
+        specs[i] = ComponentSpec { id, h, v, tq }
+    }
+    let header = image.new_header(read16(data, at + 3), read16(data, at + 1), count, false, caps)?
+    Sof { header, specs }
+}
+
+priv fn parse_sos(data: [u8], at: u64, len: u64, mut meta: Metadata, components: [Component]) -> Scan fails { image.Error } {
+    if len < 3 { fail image.Error.Malformed }
+    let count = data[at].to_u32()
+    if count == 0 || count > 4 || len != 4 + count.to_u64() * 2 { fail image.Error.Malformed }
+    let scan_components: Vec<ScanComponent> = []
+    for i in 0..count {
+        let record = at + 1 + i.to_u64() * 2
+        let id = data[record]
+        let tables = data[record + 1]
+        for prior in scan_components {
+            if components[prior.index].id == id { fail image.Error.Malformed }
+        }
+        let found = for j in 0..components.len {
+            if components[j].id == id {
+                scan_components.push(ScanComponent { index: j.to_u32(), dc: (tables >> 4).to_u32(), ac: (tables & 15).to_u32() })
+                break true
+            }
+        } else { false }
+        if !found { fail image.Error.Malformed }
+    }
+    if count > 1 {
+        let sampling_total: u32 = 0
+        for sc in scan_components { sampling_total += components[sc.index].h * components[sc.index].v }
+        if sampling_total > 10 { fail image.Error.Malformed }
+    }
+    let ss = data[at + 1 + count.to_u64() * 2].to_u32()
+    let se = data[at + 2 + count.to_u64() * 2].to_u32()
+    let approx = data[at + 3 + count.to_u64() * 2].to_u32()
+    let ah = approx >> 4
+    let al = approx & 15
+    if ss > se || se > 63 || ah > 13 || al > 13 { fail image.Error.Malformed }
+    // A component needs its initial DC scan before any AC or refinement.
+    let mask: u32 = 0
+    for sc in scan_components { mask |= 1u32 << sc.index }
+    if ss == 0 && ah == 0 {
+        if meta.scanned & mask != 0 { fail image.Error.Malformed }
+        meta.scanned |= mask
+    } else if meta.scanned & mask != mask { fail image.Error.Malformed }
+    for sc in scan_components {
+        if (!meta.progressive || (ss == 0 && ah == 0)) && sc.dc > 3 { fail image.Error.Malformed }
+        if (!meta.progressive || ss > 0) && sc.ac > 3 { fail image.Error.Malformed }
+    }
+    if !meta.progressive {
+        // Baseline has only one legal spectral range, so a wrong one carries no information.
+        // Samsung's Galaxy S8 writes one.
+        return Scan { components: move scan_components, ss: 0, se: 63, ah: 0, al: 0 }
+    } else {
+        if (ah != 0 && al + 1 != ah) || (ss == 0 && se != 0) || (ss > 0 && count != 1) { fail image.Error.Malformed }
+    }
+    Scan { components: move scan_components, ss, se, ah, al }
+}
+
+priv fn layout_components(meta: Metadata, mut components: Vec<Component>) {
+    let mcu_x = ceil_div(meta.w, meta.max_h * 8)
+    let mcu_y = ceil_div(meta.h, meta.max_v * 8)
+    for c in mut components {
+        c.actual_x = ceil_div(meta.w * c.h, meta.max_h * 8)
+        c.actual_y = ceil_div(meta.h * c.v, meta.max_v * 8)
+        c.alloc_x = mcu_x * c.h
+        c.alloc_y = mcu_y * c.v
+    }
+}
+
+/// Check all padded MCU grids before allocating even the first one. A short,
+/// wide image can have far more edge padding than its visible pixels suggest.
+priv fn allocate_components(meta: Metadata, mut components: Vec<Component>) fails { image.Error } {
+    let bytes: u64 = 0
+    for c in components {
+        // Two-byte coefficients until the last scan, or finished samples.
+        bytes += c.alloc_x.to_u64() * c.alloc_y.to_u64() * (if meta.progressive { 128 } else { 64 })
+    }
+    if bytes > 536_870_912 { fail image.Error.PixelLimit { w: meta.w, h: meta.h } }
+    for c in mut components {
+        let blocks = c.alloc_x.to_u64() * c.alloc_y.to_u64()
+        if meta.progressive {
+            c.coeffs = Vec.filled<i16>(blocks * 64, 0)
+        } else {
+            c.plane = Vec.filled<u8>(blocks * 64, 0)
+        }
+    }
+}
+
+priv fn latch_table(mut component: Component, quants: [[u16; 64]], present: [bool]) fails { image.Error } {
+    if component.quant_latched { return }
+    if !present[component.tq] { fail image.Error.Malformed }
+    component.quant = quants[component.tq]
+    component.quant_latched = true
+}
+
+pub fn decode_frame(data: [u8], header: image.Header, move frame: Frame, caps: image.Caps) -> image.Image fails { image.Error } {
+    if header.w != frame.meta.w || header.h != frame.meta.h || header.channels.to_u64() != frame.components.len() {
+        fail image.Error.Malformed
+    }
+    let _ = image.pixel_bytes(frame.meta.w, frame.meta.h, caps.max_pixels)?
+    layout_components(frame.meta, mut frame.components)
+    let scan_count: u64 = 0
+    let scan_work: u64 = 0
+    loop {
+        let marker = frame.cursor.next_marker(data, caps)?
+        if marker.code == 0xd9 { break }
+        if marker.is_sof() { fail image.Error.Malformed }
+        if marker.code != 0xda {
+            frame.tables.read_parameter(data, marker, mut frame.meta)?
+            continue
+        }
+        let scan = parse_sos(data, marker.payload, marker.len, mut frame.meta, frame.components)?
+        let interleaved = scan.components.len() > 1
+        let component = frame.components[scan.components[0].index]
+        let total = if interleaved { ceil_div(frame.meta.w, frame.meta.max_h * 8).to_u64() * ceil_div(frame.meta.h, frame.meta.max_v * 8).to_u64() }
+            else { component.actual_x.to_u64() * component.actual_y.to_u64() }
+        let start = frame.cursor.at
+        let segments = scan_segments(data, mut frame.cursor.at, frame.meta, total)?
+        // Even a zero block costs at least one bit in the first DC scan.
+        if scan_count == 0 && (total + 7) / 8 > segments[segments.len() - 1].end - start { fail .Malformed }
+        scan_count += 1
+        if !scan_count_allowed(scan_count) { fail image.Error.Malformed }
+        for sc in scan.components { latch_table(mut frame.components[sc.index], frame.tables.quants, frame.tables.quant_present)? }
+        if !frame.meta.progressive {
+            default_huffman(mut frame.tables.dc, mut frame.tables.ac)
+            for i in 0..2u64 {
+                if !frame.tables.dc[i].built { build_prefix_opts(mut frame.tables.dc[i], false)? }
+                if !frame.tables.ac[i].built { build_prefix_opts(mut frame.tables.ac[i], true)? }
+            }
+        }
+        if scan_count == 1 { allocate_components(frame.meta, mut frame.components)? }
+        decode_scan(data, mut frame.components, frame.tables.dc, frame.tables.ac, scan, segments, frame.meta, mut scan_work)?
+    }
+    if scan_count == 0 || frame.meta.scanned != (1u32 << header.channels.to_u32()) - 1 { fail image.Error.Malformed }
+    render(mut frame.components, frame.meta)?
+}

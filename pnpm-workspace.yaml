@@ -1,0 +1,9 @@
+# For installing with pnpm. npm reads `workspaces` in package.json instead.
+packages:
+  - packages/*
+# The packages use the engine and each other from this checkout, not from npm. pnpm can't read npm's `file:.` for the engine.
+linkWorkspacePackages: true
+overrides:
+  '@micrograph/core': 'link:.'
+# Lets pnpm run the scripts here without installing first.
+verifyDepsBeforeRun: false

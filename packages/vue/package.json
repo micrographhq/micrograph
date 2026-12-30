@@ -1,0 +1,44 @@
+{
+  "name": "@micrograph/vue",
+  "version": "0.2.1",
+  "description": "Responsive Vue image component for Micrograph",
+  "keywords": [
+    "vue",
+    "image",
+    "responsive-images",
+    "srcset",
+    "blurhash",
+    "micrograph"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micrographhq/micrograph.git",
+    "directory": "packages/vue"
+  },
+  "homepage": "https://micrograph.dev/docs/vue/",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.mts"
+  ],
+  "dependencies": {
+    "@micrograph/core": "^0.7.0"
+  },
+  "peerDependencies": {
+    "vue": "^3.3.0"
+  },
+  "devDependencies": {
+    "vue": "^3.5.48"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

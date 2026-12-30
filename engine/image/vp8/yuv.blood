@@ -1,0 +1,174 @@
+namespace image
+
+@inline(always) @overflow(wrap)
+priv fn vp8_i16x16_to_u16x16(v: simd<i16, 16>) -> simd<u16, 16> {
+    let t = [0u8; 32]; std.simd.i16x16.store(v, mut t, 0); std.simd.u16x16.load(t, 0)
+}
+
+@inline(always) @overflow(wrap)
+priv fn vp8_alpha_prefix16(v: simd<u8, 16>, carry: simd<u8, 16>) -> simd<u8, 16> {
+    let z = std.simd.u8x16.splat(0u8)
+    let a = v + std.simd.u8x16.alignr(z, v, 15)
+    let b = a + std.simd.u8x16.alignr(z, a, 14)
+    let c = b + std.simd.u8x16.alignr(z, b, 12)
+    let d = c + std.simd.u8x16.alignr(z, c, 8)
+    d + carry
+}
+
+@overflow(wrap)
+priv fn vp8_alpha_horiz_row(mut row: [u8], init: u8) {
+    let n = row.len()
+    let carry = std.simd.u8x16.splat(init)
+    let bcast = std.simd.u8x16.splat(15u8)
+    let i: u64 = 0
+    while n - i >= 16 {
+        let out = vp8_alpha_prefix16(std.simd.u8x16.load(row, i), carry)
+        std.simd.u8x16.store(out, mut row, i)
+        carry = std.simd.u8x16.swizzle(out, bcast)
+        i += 16
+    }
+    let acc = std.simd.u8x16.lane(carry, 0)
+    while i < n {
+        acc = acc.wrapping_add(row[i])
+        row[i] = acc
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn vp8_alpha_add_rows(mut buf: [u8], w: u64, h: u64) {
+    if w == 0 || h <= 1 || h > buf.len() / w { return }
+    let end = w * h
+    let row = w
+    while row < end {
+        let i: u64 = 0
+        while w - i >= 32 {
+            let p = std.simd.u8x32.load(buf, row - w + i)
+            let c = std.simd.u8x32.load(buf, row + i)
+            std.simd.u8x32.store(std.simd.u8x32.wrapping_add(c, p), mut buf, row + i)
+            i += 32
+        }
+        while w - i >= 16 {
+            let p = std.simd.u8x16.load(buf, row - w + i)
+            let c = std.simd.u8x16.load(buf, row + i)
+            std.simd.u8x16.store(std.simd.u8x16.wrapping_add(c, p), mut buf, row + i)
+            i += 16
+        }
+        while i < w {
+            buf[row + i] = buf[row + i].wrapping_add(buf[row - w + i])
+            i += 1
+        }
+        row += w
+    }
+}
+
+@overflow(wrap)
+priv fn vp8_alpha_grad_rows(mut buf: [u8], w: u64, h: u64) {
+    if w == 0 || h <= 1 || h > buf.len() / w { return }
+    let end = w * h
+    let row = w
+    while row < end {
+        let p0 = buf[row - w]
+        let left = buf[row].wrapping_add(p0)
+        buf[row] = left
+        let tl = p0.to_i32()
+        let li = left.to_i32()
+        let i: u64 = 1
+        while i < w {
+            let t = buf[row - w + i].to_i32()
+            let pred = vp8_clip(li + t - tl)
+            let v = buf[row + i].wrapping_add(pred)
+            buf[row + i] = v
+            li = v.to_i32()
+            tl = t
+            i += 1
+        }
+        row += w
+    }
+}
+
+@overflow(wrap)
+priv fn vp8_alpha_filter(width: u32, height: u32, filter: u32, mut out: Vec<u8>) {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || h > out.len() / w { return }
+    if filter == 1 {
+        let ov = out.view_of_mut()
+        vp8_alpha_horiz_row(mut ov[0..w], 0u8)
+        for y in 1..h {
+            let row = y * w
+            let init = ov[row - w]
+            vp8_alpha_horiz_row(mut ov[row..row + w], init)
+        }
+        return
+    }
+    if filter == 2 {
+        let ov = out.view_of_mut()
+        vp8_alpha_horiz_row(mut ov[0..w], 0u8)
+        vp8_alpha_add_rows(mut ov, w, h)
+        return
+    }
+    if filter == 3 {
+        let ov = out.view_of_mut()
+        vp8_alpha_horiz_row(mut ov[0..w], 0u8)
+        vp8_alpha_grad_rows(mut ov, w, h)
+        return
+    }
+}
+
+@overflow(wrap)
+priv fn vp8_decode_alpha(data: [u8], frame: WebpFrame) -> Vec<u8> fails { Error } {
+    let count = frame.w.to_u64() * frame.h.to_u64()
+    if frame.alpha_at == 0 { return [] }
+    if frame.alpha_len < 1 { fail Error.Malformed }
+    require(data, frame.alpha_at, frame.alpha_len)?
+    let control = data[frame.alpha_at]
+    if control & 0xc0 != 0 || control & 0x30 > 0x10 { fail Error.Malformed }
+    let compression = control & 3
+    let filter = ((control >> 2) & 3).to_u32()
+    let payload = data[frame.alpha_at + 1..frame.alpha_at + frame.alpha_len]
+    let out: Vec<u8> = []
+    if compression == 0 {
+        if payload.len < count { fail Error.Malformed }
+        out = Vec.with_capacity_u8(count)
+        out.push_bytes(payload[0..count])
+    } else if compression == 1 {
+        let bits = WebpBits {}
+        let argb = webp_stream(payload, mut bits, frame.w, frame.h, true)?
+        if argb.len() != count { fail Error.Malformed }
+        out = Vec.filled(count, 0u8)
+        let av = argb.view_of()
+        let ov = out.view_of_mut()
+        let i: u64 = 0
+        if count >= 16 && av.len() >= count && ov.len() >= count {
+            let g0 = std.simd.u8x16.from_array([1, 5, 9, 13, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128])
+            let g1 = std.simd.u8x16.from_array([128, 128, 128, 128, 1, 5, 9, 13, 128, 128, 128, 128, 128, 128, 128, 128])
+            let g2 = std.simd.u8x16.from_array([128, 128, 128, 128, 128, 128, 128, 128, 1, 5, 9, 13, 128, 128, 128, 128])
+            let g3 = std.simd.u8x16.from_array([128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 1, 5, 9, 13])
+            let lim16 = count - 16
+            while i <= lim16 {
+                let v0 = std.simd.u8x16.swizzle(webp_u32x4_to_u8x16(webp_ld4(av, i)), g0)
+                let v1 = std.simd.u8x16.swizzle(webp_u32x4_to_u8x16(webp_ld4(av, i + 4)), g1)
+                let v2 = std.simd.u8x16.swizzle(webp_u32x4_to_u8x16(webp_ld4(av, i + 8)), g2)
+                let v3 = std.simd.u8x16.swizzle(webp_u32x4_to_u8x16(webp_ld4(av, i + 12)), g3)
+                std.simd.u8x16.store((v0 | v1) | (v2 | v3), mut ov, i)
+                i += 16
+            }
+        }
+        if count >= 4 && av.len() >= count && ov.len() >= count {
+            let gpick = std.simd.u8x16.from_array([1, 5, 9, 13, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128])
+            let lim4 = count - 4
+            while i <= lim4 {
+                let sh = std.simd.u8x16.swizzle(webp_u32x4_to_u8x16(webp_ld4(av, i)), gpick)
+                std.bytes.store_u32_le_slice(mut ov, i, webp_u8x16_get_u32(sh))
+                i += 4
+            }
+        }
+        while i < count { ov[i] = ((av[i] >> 8) & 255).to_u8(); i += 1 }
+    } else {
+        fail Error.Unsupported
+    }
+    if out.len() != count { fail Error.Malformed }
+    if filter != 0 { vp8_alpha_filter(frame.w, frame.h, filter, mut out) }
+    out
+}

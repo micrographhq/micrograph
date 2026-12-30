@@ -1,0 +1,248 @@
+namespace image
+
+@derive(Copy)
+priv struct PngLayout {
+    depth: u32,
+    color: u8,
+    channels: u32,
+    transparent_gray: Option<u32>,
+    transparent_rgb: Option<[u32; 3]>,
+}
+
+@derive(Copy)
+priv struct PngPass { x0: u32, y0: u32, dx: u32, dy: u32, w: u32, h: u32 }
+
+pub const ADAM7: [PngPass; 7] = [
+    PngPass { x0: 0, y0: 0, dx: 8, dy: 8, w: 0, h: 0 },
+    PngPass { x0: 4, y0: 0, dx: 8, dy: 8, w: 0, h: 0 },
+    PngPass { x0: 0, y0: 4, dx: 4, dy: 8, w: 0, h: 0 },
+    PngPass { x0: 2, y0: 0, dx: 4, dy: 4, w: 0, h: 0 },
+    PngPass { x0: 0, y0: 2, dx: 2, dy: 4, w: 0, h: 0 },
+    PngPass { x0: 1, y0: 0, dx: 2, dy: 2, w: 0, h: 0 },
+    PngPass { x0: 0, y0: 1, dx: 1, dy: 2, w: 0, h: 0 },
+]
+
+priv fn pass_size(width: u32, height: u32, x0: u32, y0: u32, dx: u32, dy: u32) -> (u32, u32) {
+    let w = if width <= x0 { 0 } else { (width - x0 + dx - 1) / dx }
+    let h = if height <= y0 { 0 } else { (height - y0 + dy - 1) / dy }
+    (w, h)
+}
+
+priv fn png_row_bytes(width: u32, channels: u32, depth: u32) -> u64 {
+    (width.to_u64() * channels.to_u64() * depth.to_u64() + 7) / 8
+}
+
+@inline
+priv fn png_packed_sample(row: [u8], x: u64, depth: u32) -> u32
+    requires (depth == 1 || depth == 2 || depth == 4) && x / (8u64 / depth.to_u64()) < row.len()
+{
+    let bit = x * depth.to_u64()
+    let shift = 8 - depth - (bit & 7).to_u32()
+    (row[bit >> 3].to_u32() >> shift) & ((1u32 << depth) - 1)
+}
+
+/// 16-bit samples keep their high byte. tRNS is matched before that, as libpng does.
+priv fn png_emit_wide(row: [u8], layout: PngLayout, mut rgba: [u8], at: u64, step: u64) {
+    let offset = at
+    let i: u64 = 0
+    let rlen = row.len()
+    let dlen = rgba.len()
+    if step == 4u64 && offset <= dlen {
+        if layout.color == 6u8 && rlen >= 32u64 && dlen - offset >= 16u64 {
+            let sh = std.simd.u8x32.from_array([
+                0, 2, 4, 6, 8, 10, 12, 14, 16, 16, 16, 16, 16, 16, 16, 16,
+                0, 2, 4, 6, 8, 10, 12, 14, 16, 16, 16, 16, 16, 16, 16, 16,
+            ])
+            let rlim = rlen - 32u64
+            let dlim = dlen - 16u64
+            let tmp = [0u8; 32]
+            while i <= rlim && offset <= dlim {
+                let p = std.simd.u8x32.swizzle(std.simd.u8x32.load(row, i), sh)
+                std.simd.u8x32.store(p, mut tmp, 0u64)
+                std.bytes.store_u64_le_slice(mut rgba, offset, std.bytes.load_u64_le(tmp, 0u64))
+                std.bytes.store_u64_le_slice(mut rgba, offset + 8u64, std.bytes.load_u64_le(tmp, 16u64))
+                i += 32u64; offset += 16u64
+            }
+        } else if layout.color == 4u8 && rlen >= 16u64 && dlen - offset >= 16u64 {
+            let sh = std.simd.u8x16.from_array([0, 0, 0, 2, 4, 4, 4, 6, 8, 8, 8, 10, 12, 12, 12, 14])
+            let rlim = rlen - 16u64
+            let dlim = dlen - 16u64
+            while i <= rlim && offset <= dlim {
+                std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(row, i), sh), mut rgba, offset)
+                i += 16u64; offset += 16u64
+            }
+        } else if layout.color == 0u8 && layout.transparent_gray is .None && rlen >= 16u64 && dlen - offset >= 32u64 {
+            let sh0 = std.simd.u8x16.from_array([0, 0, 0, 16, 2, 2, 2, 16, 4, 4, 4, 16, 6, 6, 6, 16])
+            let sh1 = std.simd.u8x16.from_array([8, 8, 8, 16, 10, 10, 10, 16, 12, 12, 12, 16, 14, 14, 14, 16])
+            let alpha = alpha_ff_mask()
+            let rlim = rlen - 16u64
+            let dlim = dlen - 32u64
+            while i <= rlim && offset <= dlim {
+                let v = std.simd.u8x16.load(row, i)
+                std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh0) | alpha, mut rgba, offset)
+                std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh1) | alpha, mut rgba, offset + 16u64)
+                i += 16u64; offset += 32u64
+            }
+        }
+    }
+    while i < row.len() {
+        let pixel = match layout.color {
+            0 => {
+                let hidden = layout.transparent_gray is .Some(key) && be16(row, i) == key
+                rgba_word(row[i], row[i], row[i], if hidden { 0 } else { 255 })
+            },
+            2 => {
+                let hidden = layout.transparent_rgb is .Some(key)
+                    && be16(row, i) == key[0]
+                    && be16(row, i + 2) == key[1]
+                    && be16(row, i + 4) == key[2]
+                rgba_word(row[i], row[i + 2], row[i + 4], if hidden { 0 } else { 255 })
+            },
+            4 => rgba_word(row[i], row[i], row[i], row[i + 2]),
+            _ => rgba_word(row[i], row[i + 2], row[i + 4], row[i + 6]),
+        }
+        std.bytes.store_u32_le_slice(mut rgba, offset, pixel)
+        i += layout.channels.to_u64() * 2
+        offset += step
+    }
+}
+
+/// Expands one reconstructed scanline into RGBA. at is the byte offset of the first pixel in
+/// rgba and step is the gap between neighbouring pixels: 4 for a non-interlaced row, wider for
+/// an Adam7 pass. The common 8-bit layouts each take one specialized loop.
+priv fn png_emit_row(
+    row: [u8],
+    width: u32,
+    layout: PngLayout,
+    palette: [u32; 256],
+    mut rgba: [u8],
+    at: u64,
+    step: u64,
+) fails { Error } {
+    let depth = layout.depth
+    let color = layout.color
+    if depth == 8 && color == 6 {
+        let out = at
+        for x in 0..width.to_u64() {
+            std.bytes.store_u32_le_slice(mut rgba, out, std.bytes.load_u32_le(row, x * 4))
+            out += step
+        }
+        return
+    }
+    if depth == 8 && color == 2 {
+        let out = at
+        if layout.transparent_rgb is .Some(key) {
+            for x in 0..width.to_u64() {
+                let pixel = x * 3
+                let red = row[pixel]
+                let green = row[pixel + 1]
+                let blue = row[pixel + 2]
+                let alpha = if key[0] == red.to_u32() && key[1] == green.to_u32() && key[2] == blue.to_u32() { 0 } else { 255 }
+                std.bytes.store_u32_le_slice(mut rgba, out, rgba_word(red, green, blue, alpha))
+                out += step
+            }
+        } else {
+            for x in 0..width.to_u64() {
+                let pixel = x * 3
+                std.bytes.store_u32_le_slice(mut rgba, out, rgba_word(row[pixel], row[pixel + 1], row[pixel + 2], 255))
+                out += step
+            }
+        }
+        return
+    }
+    if depth == 8 && color == 0 {
+        let out = at
+        if layout.transparent_gray is .Some(key) {
+            for x in 0..width.to_u64() {
+                let gray = row[x]
+                let alpha = if key == gray.to_u32() { 0 } else { 255 }
+                std.bytes.store_u32_le_slice(mut rgba, out, rgba_word(gray, gray, gray, alpha))
+                out += step
+            }
+        } else {
+            let w64 = width.to_u64()
+            let x: u64 = 0u64
+            if step == 4u64 && w64 >= 16u64 && row.len() >= w64 && out <= rgba.len() && rgba.len() - out >= 64u64 {
+                let sh0 = std.simd.u8x16.from_array([0, 0, 0, 16, 1, 1, 1, 16, 2, 2, 2, 16, 3, 3, 3, 16])
+                let sh1 = std.simd.u8x16.from_array([4, 4, 4, 16, 5, 5, 5, 16, 6, 6, 6, 16, 7, 7, 7, 16])
+                let sh2 = std.simd.u8x16.from_array([8, 8, 8, 16, 9, 9, 9, 16, 10, 10, 10, 16, 11, 11, 11, 16])
+                let sh3 = std.simd.u8x16.from_array([12, 12, 12, 16, 13, 13, 13, 16, 14, 14, 14, 16, 15, 15, 15, 16])
+                let alpha = alpha_ff_mask()
+                let xlim = w64 - 16u64
+                let dlim = rgba.len() - 64u64
+                while x <= xlim && out <= dlim {
+                    let v = std.simd.u8x16.load(row, x)
+                    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh0) | alpha, mut rgba, out)
+                    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh1) | alpha, mut rgba, out + 16u64)
+                    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh2) | alpha, mut rgba, out + 32u64)
+                    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh3) | alpha, mut rgba, out + 48u64)
+                    x += 16u64; out += 64u64
+                }
+            }
+            while x < w64 {
+                let gray = row[x]
+                std.bytes.store_u32_le_slice(mut rgba, out, rgba_word(gray, gray, gray, 255))
+                out += step
+                x += 1u64
+            }
+        }
+        return
+    }
+    if depth == 8 && color == 4 {
+        let out = at
+        let w64 = width.to_u64()
+        let x: u64 = 0u64
+        if step == 4u64 && w64 >= 8u64 && row.len() >= w64 * 2u64 && out <= rgba.len() && rgba.len() - out >= 32u64 {
+            let sh0 = std.simd.u8x16.from_array([0, 0, 0, 1, 2, 2, 2, 3, 4, 4, 4, 5, 6, 6, 6, 7])
+            let sh1 = std.simd.u8x16.from_array([8, 8, 8, 9, 10, 10, 10, 11, 12, 12, 12, 13, 14, 14, 14, 15])
+            let xlim = w64 - 8u64
+            let dlim = rgba.len() - 32u64
+            while x <= xlim && out <= dlim {
+                let v = std.simd.u8x16.load(row, x * 2u64)
+                std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh0), mut rgba, out)
+                std.simd.u8x16.store(std.simd.u8x16.swizzle(v, sh1), mut rgba, out + 16u64)
+                x += 8u64; out += 32u64
+            }
+        }
+        while x < w64 {
+            let pixel = x * 2
+            let gray = row[pixel]
+            std.bytes.store_u32_le_slice(mut rgba, out, rgba_word(gray, gray, gray, row[pixel + 1]))
+            out += step
+            x += 1u64
+        }
+        return
+    }
+    if color == 3 {
+        let out = at
+        if depth == 8 {
+            if step == 4 {
+                if !png_emit_pal8_checked(row, width.to_u64(), palette, palette.len(), mut rgba, at) { fail .Malformed }
+                return
+            }
+            for x in 0..width.to_u64() {
+                std.bytes.store_u32_le_slice(mut rgba, out, palette[row[x].to_u64()])
+                out += step
+            }
+            return
+        }
+        for x in 0..width.to_u64() {
+            let index = png_packed_sample(row, x, depth)
+            std.bytes.store_u32_le_slice(mut rgba, out, palette[index.to_u64()])
+            out += step
+        }
+        return
+    }
+    if color == 0 && depth < 8 {
+        let out = at
+        for x in 0..width.to_u64() {
+            let sample = png_packed_sample(row, x, depth)
+            let gray = (sample * 255 / ((1u32 << depth) - 1)).to_u8()
+            let alpha = if layout.transparent_gray is .Some(value) && value == sample { 0 } else { 255 }
+            std.bytes.store_u32_le_slice(mut rgba, out, rgba_word(gray, gray, gray, alpha))
+            out += step
+        }
+        return
+    }
+    png_emit_wide(row, layout, mut rgba, at, step)
+}

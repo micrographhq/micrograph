@@ -1,0 +1,25 @@
+{
+  "name": "@micrograph/cloudflare",
+  "version": "0.4.0",
+  "description": "Cloudflare Worker that resizes images from an R2 bucket by address, for Micrograph",
+  "keywords": ["cloudflare-workers", "r2", "image", "resize", "webp", "micrograph"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micrographhq/micrograph.git",
+    "directory": "packages/cloudflare"
+  },
+  "homepage": "https://micrograph.dev/docs/cloudflare/",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    }
+  },
+  "files": ["body.mjs", "images.mjs", "index.mjs", "index.d.mts", "resizer.mjs"],
+  "dependencies": {
+    "@micrograph/core": "^0.7.0"
+  },
+  "publishConfig": { "access": "public" }
+}

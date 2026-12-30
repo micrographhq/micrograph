@@ -1,0 +1,965 @@
+namespace image
+
+// Lossy WebP encoder: key frames only, one partition, one segment. Each macroblock takes the
+// cheapest of whole 16x16 prediction and sixteen 4x4 ones by squared error plus lambda times bits.
+// Tokens are held back until the end, so their probabilities can be fitted to the picture.
+
+/// Bits in 1/256ths for a zero at probability p/256; `VP8_BIT_COST[256 - p]` is for a one.
+priv fn vp8_bit_costs() -> Vec<u32> {
+    let out: Vec<u32> = [2048]
+    for p in 1..257u32 { out.push((-(p.to_f64() / 256.0).log2() * 256.0 + 0.5).to_u32()) }
+    out
+}
+
+// ---- boolean coder ----
+
+/// `value` gathers several bytes before they move out, so most bits touch only these numbers.
+priv struct Vp8Writer { out: Vec<u8>, range: u32, value: u64, run: u64, count: i32 }
+
+priv fn vp8_writer() -> Vp8Writer { Vp8Writer { out: [], range: 254, value: 0, run: 0, count: -8 } }
+
+/// What coding `bit` (0 or 1) does: the value to add, the bits to shift by, and the new range.
+/// It never branches on the bit, since processors cannot guess coded ones.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_code_bit(range: u32, bit: u32, prob: u32) -> (u32, u32, u32) {
+    let split = (range * prob) >> 8
+    let one = 0 - bit
+    let left = ((split & ~one) | ((range - split - 1) & one)) + 1
+    let shift = left.leading_zeros() - 24
+    ((split + 1) & one, shift, (left << shift) - 1)
+}
+
+@inline
+@overflow(wrap)
+priv fn vp8_put(mut w: Vp8Writer, bit: u32, prob: u32) {
+    let (add, shift, range) = vp8_code_bit(w.range, bit, prob)
+    w.range = range
+    w.value = (w.value + add.to_u64()) << shift
+    w.count += shift.to_i32()
+    if w.count > 32 { vp8_drain(mut w) }
+}
+
+/// `vp8_put` for every token, keeping the writer's numbers out of memory.
+@overflow(wrap)
+priv fn vp8_put_tokens(mut w: Vp8Writer, tokens: [u16], probs: [u8]) {
+    let range = w.range
+    let value = w.value
+    let count = w.count
+    for t in tokens {
+        let (add, shift, next) = vp8_code_bit(range, t.to_u32() & 1, probs[t >> 1].to_u32())
+        range = next
+        value = (value + add.to_u64()) << shift
+        count += shift.to_i32()
+        if count > 32 {
+            w.value = value
+            w.count = count
+            vp8_drain(mut w)
+            value = w.value
+            count = w.count
+        }
+    }
+    w.range = range
+    w.value = value
+    w.count = count
+}
+
+priv fn vp8_drain(mut w: Vp8Writer) { while w.count > 0 { vp8_flush(mut w) } }
+
+/// Moves a finished byte out, holding back runs of 0xff that a carry could still change.
+@overflow(wrap)
+priv fn vp8_flush(mut w: Vp8Writer) {
+    let s = (8 + w.count).to_u32()
+    let bits = (w.value >> s).to_u32()
+    w.value -= bits.to_u64() << s
+    w.count -= 8
+    if bits & 0xff == 0xff { w.run += 1; return }
+    let carry = bits & 0x100 != 0
+    if carry && w.out.len() > 0 { let last = w.out.len() - 1; w.out[last] = w.out[last] + 1 }
+    for _ in 0..w.run { w.out.push(if carry { 0 } else { 0xff }) }
+    w.run = 0
+    w.out.push((bits & 0xff).to_u8())
+}
+
+priv fn vp8_put_uint(mut w: Vp8Writer, value: u32, bits: u32) {
+    for i in 0..bits { vp8_put(mut w, (value >> (bits - 1 - i)) & 1, 128) }
+}
+
+@overflow(wrap)
+priv fn vp8_finish_writer(move w: Vp8Writer) -> Vec<u8> {
+    vp8_drain(mut w)
+    let bits = (9 - w.count).to_u32()
+    vp8_put_uint(mut w, 0, bits)
+    vp8_drain(mut w)
+    w.count = 0
+    vp8_flush(mut w)
+    w.out
+}
+
+// ---- transforms, inverse ones exactly as decoders run them ----
+
+/// A 4x4 block of samples is kept column by column, the order the first pass of the forward
+/// transform reads and the last pass of the inverse one leaves.
+@inline(always)
+priv fn vp8_turn4(v: simd<u8, 16>) -> simd<u8, 16> {
+    std.simd.u8x16.swizzle(v, std.simd.u8x16.from_array([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]))
+}
+
+@inline(always)
+priv fn vp8_lanes4(v: i32) -> simd<i32, 4> { std.simd.i32x4.splat(v) }
+
+/// `a` times the first and `b` times the second of each pair, summed.
+@inline(always)
+priv fn vp8_dot(pairs: simd<i16, 8>, a: i16, b: i16) -> simd<i32, 4> {
+    std.simd.i16x8.madd(pairs, std.simd.i16x8.from_array([a, b, a, b, a, b, a, b]))
+}
+
+/// Both passes start from four lines of four, given as pairs of their first and second numbers
+/// and pairs of their fourth and third.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_fdct(src: simd<u8, 16>, pred: simd<u8, 16>) -> [simd<i32, 4>; 4] {
+    let d = std.simd.i16x16.widen_u8(src) - std.simd.i16x16.widen_u8(pred)
+    let start = vp8_words(d, 0, 4, 1, 5, 2, 6, 3, 7)
+    let stop = vp8_words(d, 12, 8, 13, 9, 14, 10, 15, 11)
+    let sum = start + stop
+    let gap = start - stop
+    let t = vp8_narrow4([vp8_dot(sum, 8, 8), (vp8_dot(gap, 5352, 2217) + vp8_lanes4(1812)) >> vp8_lanes4(9),
+        vp8_dot(sum, 8, -8), (vp8_dot(gap, 2217, -5352) + vp8_lanes4(937)) >> vp8_lanes4(9)])
+    start = vp8_words(t, 0, 1, 4, 5, 8, 9, 12, 13)
+    stop = vp8_words(t, 3, 2, 7, 6, 11, 10, 15, 14)
+    sum = start + stop
+    gap = start - stop
+    let flat = (vp8_i16x8_to_u32x4(gap) << std.simd.u32x4.splat(16)) == std.simd.u32x4.splat(0)
+    let one = std.simd.i32x4.select(flat, vp8_lanes4(0), vp8_lanes4(1))
+    [(vp8_dot(sum, 1, 1) + vp8_lanes4(7)) >> vp8_lanes4(4), ((vp8_dot(gap, 5352, 2217) + vp8_lanes4(12000)) >> vp8_lanes4(16)) + one,
+        (vp8_dot(sum, 1, -1) + vp8_lanes4(7)) >> vp8_lanes4(4), (vp8_dot(gap, 2217, -5352) + vp8_lanes4(51000)) >> vp8_lanes4(16)]
+}
+
+@inline(always)
+priv fn vp8_clip8(v: i32) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }
+
+/// Adds the coefficients' samples to `pred`. Only the first one can be set unless `end` is over 1.
+@inline(always)
+priv fn vp8_undo(end: u32, c: [simd<i32, 4>; 4], pred: simd<u8, 16>) -> simd<u8, 16> {
+    if end <= 1 { return vp8_idct_dc(std.simd.i32x4.lane(c[0], 0), pred) }
+    let n = vp8_lanes4(16)
+    vp8_idct([c[0] << n, c[1] << n, c[2] << n, c[3] << n], pred)
+}
+
+/// Eight of the sixteen lanes of `v`, by number. Building the vector from single lanes instead compiles to a
+/// shuffle for every lane in WebAssembly.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_words(v: simd<i16, 16>, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> simd<i16, 8> {
+    let t = [0u8; 32]
+    std.simd.i16x16.store(v, mut t, 0)
+    vp8_pick(t, a * 2, b * 2, c * 2, d * 2, e * 2, f * 2, g * 2, h * 2)
+}
+
+/// Eight 16-bit numbers from 32 bytes, by where each starts.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_pick(t: [u8], a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> simd<i16, 8> {
+    let index = std.simd.u8x16.from_array([a, a + 1, b, b + 1, c, c + 1, d, d + 1, e, e + 1, f, f + 1, g, g + 1, h, h + 1])
+    // Lanes past a table's end read as zero, and `index - 16` wraps past it below 16.
+    let picked = std.simd.u8x16.swizzle(std.simd.u8x16.load(t, 0), index)
+        | std.simd.u8x16.swizzle(std.simd.u8x16.load(t, 16), std.simd.u8x16.wrapping_sub(index, std.simd.u8x16.splat(16)))
+    let out = [0u8; 16]
+    std.simd.u8x16.store(picked, mut out, 0)
+    std.simd.i16x8.load(out, 0)
+}
+
+/// The low halves of all sixteen lanes.
+@inline(always)
+priv fn vp8_narrow4(v: [simd<i32, 4>; 4]) -> simd<i16, 16> {
+    let t = [0u8; 32]
+    std.simd.i16x8.store(vp8_low_halves(v[0], v[1]), mut t, 0)
+    std.simd.i16x8.store(vp8_low_halves(v[2], v[3]), mut t, 16)
+    std.simd.i16x16.load(t, 0)
+}
+
+@inline(always)
+priv fn vp8_low_halves(a: simd<i32, 4>, b: simd<i32, 4>) -> simd<i16, 8> {
+    let t = [0u8; 32]
+    std.simd.i32x4.store(a, mut t, 0)
+    std.simd.i32x4.store(b, mut t, 16)
+    vp8_pick(t, 0, 4, 8, 12, 16, 20, 24, 28)
+}
+
+/// Second transform over the sixteen luma DCs.
+@overflow(wrap)
+priv fn vp8_fwht(dc: [i32]) -> [simd<i32, 4>; 4] {
+    let (d0, d1, d2, d3) = transpose4(std.simd.i32x4.load_slice(dc, 0), std.simd.i32x4.load_slice(dc, 4), std.simd.i32x4.load_slice(dc, 8), std.simd.i32x4.load_slice(dc, 12))
+    let a0 = d0 + d2; let a1 = d1 + d3; let a2 = d1 - d3; let a3 = d0 - d2
+    let (t0, t1, t2, t3) = transpose4(a0 + a1, a3 + a2, a3 - a2, a0 - a1)
+    let b0 = t0 + t2; let b1 = t1 + t3; let b2 = t1 - t3; let b3 = t0 - t2
+    let half = vp8_lanes4(1)
+    [(b0 + b1) >> half, (b3 + b2) >> half, (b3 - b2) >> half, (b0 - b1) >> half]
+}
+
+@overflow(wrap)
+priv fn vp8_iwht(c: [simd<i32, 4>; 4]) -> [i32; 16] {
+    let a0 = c[0] + c[3]; let a1 = c[1] + c[2]; let a2 = c[1] - c[2]; let a3 = c[0] - c[3]
+    let (t0, t1, t2, t3) = transpose4(a0 + a1, a3 + a2, a0 - a1, a3 - a2)
+    let dc = t0 + vp8_lanes4(3)
+    let b0 = dc + t3; let b1 = t1 + t2; let b2 = t1 - t2; let b3 = dc - t3
+    let (o0, o1, o2, o3) = transpose4(b0 + b1, b3 + b2, b0 - b1, b3 - b2)
+    let out = [0i32; 16]
+    let n = vp8_lanes4(3)
+    std.simd.i32x4.store_slice(o0 >> n, mut out, 0); std.simd.i32x4.store_slice(o1 >> n, mut out, 4)
+    std.simd.i32x4.store_slice(o2 >> n, mut out, 8); std.simd.i32x4.store_slice(o3 >> n, mut out, 12)
+    out
+}
+
+// ---- quantization ----
+
+/// Steps, their reciprocals, and rounding in 1/2^17ths: the first row, and the other three.
+priv struct Vp8Step { q: [simd<i32, 4>; 2], inverse: [simd<i32, 4>; 2], round: [simd<i32, 4>; 2] }
+
+@inline(always)
+priv fn vp8_row(first: i32, rest: i32) -> simd<i32, 4> { std.simd.i32x4.from_array([first, rest, rest, rest]) }
+
+priv fn vp8_step(dc: i32, ac: i32, dc_round: i32, ac_round: i32) -> Vp8Step {
+    let one: i32 = 1 << 17
+    Vp8Step { q: [vp8_row(dc, ac), vp8_lanes4(ac)], inverse: [vp8_row(one / dc, one / ac), vp8_lanes4(one / ac)],
+        round: [vp8_row(dc_round << 9, ac_round << 9), vp8_lanes4(ac_round << 9)] }
+}
+
+/// The same step, with the first level always zero.
+priv fn vp8_without_dc(step: view Vp8Step) -> Vp8Step {
+    let rest = vp8_row(0, -1)
+    Vp8Step { q: step.q, inverse: [step.inverse[0] & rest, step.inverse[1]], round: [step.round[0] & rest, step.round[1]] }
+}
+
+/// Levels in zigzag order. `end` is one past the last level that is not zero.
+@derive(Copy)
+priv struct Vp8Levels { v: [i16; 16], end: u32 }
+
+/// The levels of four coefficients, with the `k`th numbers in `step`.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_levels4(c: simd<i32, 4>, step: view Vp8Step, k: u64) -> simd<i32, 4> {
+    let sign = c >> vp8_lanes4(31)
+    let level = std.simd.i32x4.min((((c ^ sign) - sign) * step.inverse[k] + step.round[k]) >> vp8_lanes4(17), vp8_lanes4(2047))
+    (level ^ sign) - sign
+}
+
+/// Quantizes `c` and leaves the decoder's coefficients in it.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_quantize(mut c: [simd<i32, 4>; 4], step: view Vp8Step) -> Vp8Levels {
+    let levels = [vp8_levels4(c[0], step, 0), vp8_levels4(c[1], step, 1), vp8_levels4(c[2], step, 1), vp8_levels4(c[3], step, 1)]
+    c = [levels[0] * step.q[0], levels[1] * step.q[1], levels[2] * step.q[1], levels[3] * step.q[1]]
+    let a = vp8_narrow4(levels)
+    let t = [0u8; 32]
+    std.simd.i16x8.store(vp8_words(a, 0, 1, 4, 8, 5, 2, 3, 6), mut t, 0)
+    std.simd.i16x8.store(vp8_words(a, 9, 12, 13, 10, 7, 11, 14, 15), mut t, 16)
+    let v = std.simd.i16x16.load(t, 0)
+    let zero = std.simd.boolx16.bitmask(v == std.simd.i16x16.splat(0))
+    Vp8Levels { v: v.to_array(), end: 32 - (zero ^ 0xffff).leading_zeros() }
+}
+
+// ---- entropy costs ----
+
+/// Block types, as VP8 numbers them.
+priv const VP8_Y_AFTER_Y2: u32 = 0
+priv const VP8_Y2: u32 = 1
+priv const VP8_UV: u32 = 2
+priv const VP8_Y_WITH_DC: u32 = 3
+
+priv const VP8_TOP_LEVEL: u32 = 67
+
+@inline(always)
+@overflow(wrap)
+priv fn vp8_prob_at(kind: u32, n: u32, ctx: u32) -> u64 { (((kind * 8 + VP8_BANDS[n].to_u32()) * 3 + ctx) * 11).to_u64() }
+
+priv struct Vp8Costs {
+    bit: Vec<u32>,
+    /// Bits after the shared part of the tree: the sign and any extra magnitude bits.
+    fixed: Vec<u32>,
+    /// By type, position, context and level, including "not the end" where the context asks. The
+    /// last level stands for larger ones too, without its fixed bits.
+    level: Vec<u32>,
+    /// By type, position and context: no more levels.
+    end: Vec<u32>,
+    /// By type, position and context: more to come.
+    more: Vec<u32>,
+    /// 4x4 modes by above, left and mode.
+    mode4: Vec<u32>,
+    /// The decisions for every level one after the other, from `starts[v]` to `starts[v + 1]`.
+    paths: Vec<u16>,
+    starts: Vec<u32>,
+}
+
+/// Slots from here on are probabilities that never change, so slot VP8_FIXED + p has probability p.
+priv const VP8_FIXED: u32 = 1056
+
+/// Decisions of the magnitude tree below "not zero": twice the slot, plus the bit. Slots are one of
+/// the eleven, or VP8_FIXED + a fixed probability.
+@overflow(wrap)
+priv fn vp8_level_path(v: u32, mut path: Vec<u32>) {
+    path.clear()
+    let put = 0u32
+    if v == 1 { path.push(2 << 1); return }
+    path.push((2 << 1) | 1)
+    if v <= 4 {
+        path.push(3 << 1)
+        if v == 2 { path.push(4 << 1); return }
+        path.push((4 << 1) | 1)
+        path.push((5 << 1) | (v - 3))
+        return
+    }
+    path.push((3 << 1) | 1)
+    if v <= 10 {
+        path.push(6 << 1)
+        if v <= 6 { path.push(7 << 1); path.push(((VP8_FIXED + 159) << 1) | (v - 5)); return }
+        path.push((7 << 1) | 1)
+        path.push(((VP8_FIXED + 165) << 1) | ((v - 7) >> 1))
+        path.push(((VP8_FIXED + 145) << 1) | ((v - 7) & 1))
+        return
+    }
+    path.push((6 << 1) | 1)
+    let cat: u32 = if v < 19 { 0 } else if v < 35 { 1 } else if v < 67 { 2 } else { 3 }
+    path.push((8 << 1) | (cat >> 1))
+    path.push(((9 + (cat >> 1)) << 1) | (cat & 1))
+    put = v - 3 - (8u32 << cat)
+    let bits: u32 = if cat == 3 { 11 } else { cat + 3 }
+    for i in 0..bits {
+        path.push(((VP8_FIXED + VP8_CAT3456[(cat * 12 + i).to_u64()].to_u32()) << 1) | ((put >> (bits - 1 - i)) & 1))
+    }
+}
+
+/// The path to each 4x4 mode, in the same form, over its nine probabilities.
+priv const VP8_MODE4_PATHS: [[u8]; 10] = [
+    [0], [1, 2], [1, 3, 4], [1, 3, 5, 6, 8], [1, 3, 5, 6, 9, 10], [1, 3, 5, 6, 9, 11],
+    [1, 3, 5, 7, 12], [1, 3, 5, 7, 13, 14], [1, 3, 5, 7, 13, 15, 16], [1, 3, 5, 7, 13, 15, 17],
+]
+
+@inline(always)
+@overflow(wrap)
+priv fn vp8_cost(bit: [u32], b: u32, prob: u32) -> u32 { bit[(if b != 0 { 256 - prob } else { prob }).to_u64()] }
+
+priv fn vp8_costs() -> Vp8Costs {
+    let bit = vp8_bit_costs()
+    let fixed: Vec<u32> = [0]
+    let path: Vec<u32> = []
+    let paths: Vec<u16> = []
+    let starts: Vec<u32> = [0]
+    for v in 1..2048u32 {
+        starts.push(paths.len().to_u32())
+        vp8_level_path(v, mut path)
+        let cost: u32 = 256
+        for p in path {
+            if p >= VP8_FIXED * 2 { cost += vp8_cost(bit, p & 1, (p >> 1) - VP8_FIXED) }
+            paths.push(p.to_u16())
+        }
+        fixed.push(cost)
+    }
+    starts.push(paths.len().to_u32())
+    let mode4: Vec<u32> = []
+    for i in 0..100u64 {
+        for path in VP8_MODE4_PATHS {
+            let cost: u32 = 0
+            for p in path { cost += vp8_cost(bit, p.to_u32() & 1, VP8_PRED_PROB[i * 9 + (p >> 1).to_u64()].to_u32()) }
+            mode4.push(cost)
+        }
+    }
+    Vp8Costs { bit: move bit, fixed: move fixed, level: Vec.filled<u32>(4 * 16 * 3 * 68, 0), end: Vec.filled<u32>(4 * 17 * 3, 0),
+        more: Vec.filled<u32>(4 * 17 * 3, 0), mode4: move mode4, paths: move paths, starts: move starts }
+}
+
+/// Refits the level costs to `probs`.
+@overflow(wrap)
+priv fn vp8_refresh_costs(mut costs: Vp8Costs, probs: view [u8; 1056]) {
+    for kind in 0..4u32 {
+        for n in 0..16u32 {
+            for ctx in 0..3u32 {
+                let at = vp8_prob_at(kind, n, ctx)
+                let slot = ((kind * 16 + n) * 3 + ctx).to_u64()
+                let more = vp8_cost(costs.bit, 1, probs[at].to_u32())
+                costs.end[slot] = vp8_cost(costs.bit, 0, probs[at].to_u32())
+                costs.more[slot] = more
+                let base = (if ctx > 0 { more } else { 0 })
+                costs.level[slot * 68] = base + vp8_cost(costs.bit, 0, probs[at + 1].to_u32())
+                let nonzero = base + vp8_cost(costs.bit, 1, probs[at + 1].to_u32())
+                let cost = nonzero
+                for v in 1..VP8_TOP_LEVEL + 1 {
+                    // The levels between these differ only in fixed bits.
+                    if v <= 5 || v == 7 || v == 11 || v == 19 || v == 35 || v == 67 {
+                        cost = nonzero
+                        for i in costs.starts[v]..costs.starts[v + 1] {
+                            let p = costs.paths[i].to_u32()
+                            if p < VP8_FIXED * 2 { cost += vp8_cost(costs.bit, p & 1, probs[at + (p >> 1).to_u64()].to_u32()) }
+                        }
+                    }
+                    costs.level[slot * 68 + v.to_u64()] = if v < VP8_TOP_LEVEL { cost + costs.fixed[v] } else { cost }
+                }
+            }
+        }
+    }
+}
+
+/// Bits to code a block, in 1/256ths. `ctx` counts neighbours that had levels.
+@inline
+@overflow(wrap)
+priv fn vp8_block_cost(costs: view Vp8Costs, kind: u32, first: u32, ctx: u32, levels: view Vp8Levels) -> u32 {
+    let slot = ((kind * 16 + first) * 3 + ctx).to_u64()
+    if levels.end <= first { return costs.end[slot] }
+    let total: u32 = if ctx == 0 { costs.more[slot] } else { 0 }
+    let c = ctx
+    for n in first..levels.end {
+        let v = levels.v[n].to_i32()
+        let a = (if v < 0 { -v } else { v }).to_u32()
+        let row = (((kind * 16 + n) * 3 + c) * 68).to_u64()
+        total += if a < VP8_TOP_LEVEL { costs.level[row + a.to_u64()] } else { costs.level[row + VP8_TOP_LEVEL.to_u64()] + costs.fixed[a] }
+        c = if a > 1 { 2 } else { a }
+    }
+    if levels.end < 16 { total += costs.end[((kind * 16 + levels.end) * 3 + c).to_u64()] }
+    total
+}
+
+// ---- prediction ----
+
+/// Where each 4x4 mode from 2 up reads: 0..12 are three-tap averages centred on that edge sample,
+/// 16..27 are averages of a pair, and 30 is the bottom left sample itself.
+priv const VP8_PRED4: [u8; 128] = [
+    5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8,
+    3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0,
+    4, 3, 2, 1, 5, 4, 3, 2, 6, 5, 4, 3, 7, 6, 5, 4,
+    20, 4, 3, 2, 21, 5, 20, 4, 22, 6, 21, 5, 23, 7, 22, 6,
+    6, 7, 8, 9, 7, 8, 9, 10, 8, 9, 10, 11, 9, 10, 11, 12,
+    21, 6, 22, 7, 22, 7, 23, 8, 23, 8, 24, 9, 24, 9, 10, 11,
+    19, 18, 17, 16, 4, 3, 2, 1, 5, 19, 18, 17, 6, 4, 3, 2,
+    18, 17, 16, 30, 2, 1, 0, 30, 17, 16, 30, 30, 1, 0, 30, 30,
+]
+
+/// Samples 0..4 one after the other, each four times: a row spread over the columns of a block.
+@inline(always)
+priv fn vp8_across(v: simd<u8, 16>) -> simd<u8, 16> {
+    std.simd.u8x16.swizzle(v, std.simd.u8x16.from_array([0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]))
+}
+
+@inline(always)
+priv fn vp8_four(v: u32) -> simd<u8, 16> { vp8_u32x4_to_u8x16(std.simd.u32x4.splat(v)) }
+
+/// Left plus top minus the corner between them.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_gradient(left: simd<u8, 16>, top: simd<u8, 16>, corner: u8) -> simd<u8, 16> {
+    vp8_pack8_16(std.simd.i16x16.widen_u8(left) + std.simd.i16x16.widen_u8(top) - std.simd.i16x16.splat(corner.to_i16()))
+}
+
+/// All ten 4x4 predictions. The edge runs from the bottom left up and then right for 13 samples,
+/// then has the last one again and the first one twice, for the averages at both ends.
+@inline
+@overflow(wrap)
+priv fn vp8_all_modes4(e: [u8], mut out: [u8; 160]) {
+    let edge = std.simd.u8x16.load(e, 0)
+    let b = std.simd.i16x16.widen_u8(edge)
+    let a = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(edge, edge, 15))
+    let c = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(edge, edge, 1))
+    let one = std.simd.i16x16.splat(1)
+    let low = vp8_pack8_16((a + b + b + c + one + one) >> std.simd.i16x16.splat(2))
+    let high = vp8_pack8_16((b + c + one) >> one)
+    let sum: u32 = 4
+    for i in 0..4u64 { sum += e[i].to_u32() + e[5 + i].to_u32() }
+    std.simd.u8x16.store(std.simd.u8x16.splat((sum >> 3).to_u8()), mut out, 0)
+    let left = std.simd.u8x16.swizzle(edge, std.simd.u8x16.from_array([3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0]))
+    let top = std.simd.u8x16.swizzle(edge, std.simd.u8x16.from_array([5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8]))
+    std.simd.u8x16.store(vp8_gradient(left, top, e[4]), mut out, 16)
+    for m in 0..8u64 {
+        let index = std.simd.u8x16.load(VP8_PRED4, m * 16)
+        // Lanes past a table's end read as zero, and `index - 16` wraps past it below 16.
+        let picked = std.simd.u8x16.swizzle(low, index) | std.simd.u8x16.swizzle(high, std.simd.u8x16.wrapping_sub(index, std.simd.u8x16.splat(16)))
+        std.simd.u8x16.store(picked, mut out, 32 + m * 16)
+    }
+}
+
+/// Predicts a square of `n` by `n` blocks as a whole. `at` is its place in `rec`, which has a border.
+@inline
+@overflow(wrap)
+priv fn vp8_predict_square(rec: [u8], at: u64, stride: u64, n: u64, has_top: bool, has_left: bool, mode: u32, mut out: [u8]) {
+    let above = at - stride
+    if mode == 0 {
+        let sum: u32 = 0
+        for i in 0..n * 4 {
+            if has_top { sum += rec[above + i].to_u32() }
+            if has_left { sum += rec[at + i * stride - 1].to_u32() }
+        }
+        let count = n.to_u32() * 4 * ((if has_top { 1 } else { 0 }) + (if has_left { 1 } else { 0 }))
+        let dc = if count == 0 { 128 } else { ((sum + count / 2) / count).to_u8() }
+        for b in 0..n * n { std.simd.u8x16.store(std.simd.u8x16.splat(dc), mut out, b * 16) }
+        return
+    }
+    let corner = rec[above - 1]
+    for y in 0..n {
+        let side = [0u8; 4]
+        for i in 0..4u64 { side[i] = rec[at + (y * 4 + i) * stride - 1] }
+        let left = vp8_four(std.bytes.load_u32_le(side, 0))
+        for x in 0..n {
+            let top = vp8_across(vp8_four(std.bytes.load_u32_le(rec, above + x * 4)))
+            std.simd.u8x16.store(if mode == 1 { vp8_gradient(left, top, corner) } else if mode == 2 { top } else { left }, mut out, (y * n + x) * 16)
+        }
+    }
+}
+
+/// Copies `n` by `n` blocks out of a plane.
+@inline
+@overflow(wrap)
+priv fn vp8_gather(plane: [u8], at: u64, stride: u64, n: u64, mut out: [u8]) {
+    let rows = [0u8; 16]
+    for b in 0..n * n {
+        for i in 0..4u64 { std.bytes.store_u32_le_slice(mut rows, i * 4, std.bytes.load_u32_le(plane, at + (b / n * 4 + i) * stride + b % n * 4)) }
+        std.simd.u8x16.store(vp8_turn4(std.simd.u8x16.load(rows, 0)), mut out, b * 16)
+    }
+}
+
+/// Copies them back.
+@inline
+@overflow(wrap)
+priv fn vp8_scatter(blocks: [u8], n: u64, mut plane: [u8], at: u64, stride: u64) {
+    for b in 0..n * n { vp8_store4(std.simd.u8x16.load(blocks, b * 16), mut plane, at + b / n * 4 * stride + b % n * 4, stride) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp8_store4(block: simd<u8, 16>, mut plane: [u8], at: u64, stride: u64) {
+    let rows = [0u8; 16]
+    std.simd.u8x16.store(vp8_turn4(block), mut rows, 0)
+    for i in 0..4u64 { std.bytes.store_u32_le_slice(mut plane, at + i * stride, std.bytes.load_u32_le(rows, i * 4)) }
+}
+
+/// Sum of squared differences between two blocks.
+@inline(always)
+@overflow(wrap)
+priv fn vp8_error4(a: simd<u8, 16>, b: simd<u8, 16>) -> u32 {
+    let d = std.simd.i16x16.widen_u8(a) - std.simd.i16x16.widen_u8(b)
+    std.simd.i32x8.reduce_add(std.simd.i16x16.madd(d, d)).to_u32()
+}
+
+// ---- the encoder ----
+
+priv struct Vp8Encoder {
+    mbw: u64,
+    mbh: u64,
+    y1: Vp8Step,
+    /// For luma blocks whose first coefficient goes through the second transform.
+    y1_rest: Vp8Step,
+    y2: Vp8Step,
+    uv: Vp8Step,
+    /// Squared error worth one bit, since costs are in 1/256ths and errors are taken 256 times.
+    lambda: u64,
+    /// Reconstructed planes with a one-sample border, as decoders assume it.
+    rec: [Vec<u8>; 3],
+    /// Per macroblock above: four luma, two and two chroma, and the second-order block.
+    above: Vec<u8>,
+    left: [u8; 9],
+    above_modes: Vec<u8>,
+    left_modes: [u8; 4],
+    costs: Vp8Costs,
+    probs: [u8; 1056],
+    /// Zeros and ones seen at each slot.
+    seen: [u32; 2624],
+    /// Twice the slot, plus the bit.
+    tokens: Vec<u16>,
+    /// Per macroblock: skipped, 16x16, luma mode, chroma mode, then sixteen 4x4 modes.
+    blocks: Vec<u8>,
+}
+
+priv struct Vp8Luma { score: u64, modes: [u8; 16], y2: Vp8Levels, levels: [Vp8Levels; 16] }
+
+priv const VP8_NO_LEVELS: Vp8Levels = Vp8Levels { v: [0; 16], end: 0 }
+
+@inline(always)
+@overflow(wrap)
+priv fn vp8_score(error: u32, bits: u32, lambda: u64) -> u64 { error.to_u64() * 256 + bits.to_u64() * lambda }
+
+/// Whole-block luma prediction. Leaves the best reconstruction in `best`.
+@overflow(wrap)
+priv fn vp8_try16(e: view Vp8Encoder, src: [u8], at: u64, rs: u64, mbx: u64, mby: u64, mut best: [u8; 256]) -> Vp8Luma {
+    let out = Vp8Luma { score: std.u64.MAX, modes: [0; 16], y2: VP8_NO_LEVELS, levels: [VP8_NO_LEVELS; 16] }
+    let preds = [0u8; 1024]
+    let errors = [0u32; 4]
+    for m in 0..4u64 {
+        vp8_predict_square(e.rec[0], at, rs, 4, mby > 0, mbx > 0, m.to_u32(), mut preds[m * 256..m * 256 + 256])
+        for b in 0..16u64 { errors[m] += vp8_error4(std.simd.u8x16.load(src, b * 16), std.simd.u8x16.load(preds, m * 256 + b * 16)) }
+    }
+    let work = [0u8; 256]
+    for _ in 0..2u32 {
+        let m: u64 = 0
+        for i in 1..4u64 { if errors[i] < errors[m] { m = i } }
+        errors[m] = std.u32.MAX
+        let coeffs = [[vp8_lanes4(0); 4]; 16]
+        let dc = [0i32; 16]
+        for b in 0..16u64 {
+            coeffs[b] = vp8_fdct(std.simd.u8x16.load(src, b * 16), std.simd.u8x16.load(preds, m * 256 + b * 16))
+            dc[b] = std.simd.i32x4.lane(coeffs[b][0], 0)
+        }
+        let second = vp8_fwht(dc)
+        let y2 = vp8_quantize(mut second, e.y2)
+        let back = vp8_iwht(second)
+        let bits = vp8_cost(e.costs.bit, 1, 145) + vp8_mode16_cost(e.costs.bit, m.to_u32())
+            + vp8_block_cost(e.costs, VP8_Y2, 0, (e.above[mbx * 9 + 8] + e.left[8]).to_u32(), y2)
+        let error: u32 = 0
+        let levels = [VP8_NO_LEVELS; 16]
+        let tops = [e.above[mbx * 9], e.above[mbx * 9 + 1], e.above[mbx * 9 + 2], e.above[mbx * 9 + 3]]
+        for b in 0..16u64 {
+            let x = b & 3
+            let l = vp8_quantize(mut coeffs[b], e.y1_rest)
+            coeffs[b][0] = coeffs[b][0] | vp8_row(back[b], 0)
+            let near = if x == 0 { e.left[b >> 2] } else if levels[b - 1].end > 0 { 1 } else { 0 }
+            bits += vp8_block_cost(e.costs, VP8_Y_AFTER_Y2, 1, (tops[x] + near).to_u32(), l)
+            tops[x] = if l.end > 0 { 1 } else { 0 }
+            levels[b] = l
+            let made = vp8_undo(l.end, coeffs[b], std.simd.u8x16.load(preds, m * 256 + b * 16))
+            std.simd.u8x16.store(made, mut work, b * 16)
+            error += vp8_error4(std.simd.u8x16.load(src, b * 16), made)
+            if vp8_score(error, bits, e.lambda) >= out.score { break }
+        }
+        let score = vp8_score(error, bits, e.lambda)
+        if score < out.score {
+            out = Vp8Luma { score, modes: [m.to_u8(); 16], y2, levels }
+            best = work
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn vp8_mode16_cost(bit: [u32], mode: u32) -> u32 {
+    if mode == 0 { vp8_cost(bit, 0, 156) + vp8_cost(bit, 0, 163) }
+    else if mode == 2 { vp8_cost(bit, 0, 156) + vp8_cost(bit, 1, 163) }
+    else { vp8_cost(bit, 1, 156) + 256 }
+}
+
+/// Sixteen 4x4 predictions, giving up once they cost more than `limit`. Works in `e.rec`.
+@overflow(wrap)
+priv fn vp8_try4(mut e: Vp8Encoder, src: [u8], at: u64, rs: u64, mbx: u64, limit: u64) -> Option<Vp8Luma> {
+    let bits = vp8_cost(e.costs.bit, 0, 145)
+    let out = Vp8Luma { score: vp8_score(0, bits, e.lambda), modes: [0; 16], y2: VP8_NO_LEVELS, levels: [VP8_NO_LEVELS; 16] }
+    // Decoders give the lower rows' last block the samples above the macroblock.
+    let corner = if mbx + 1 < e.mbw || at < rs * 2 { std.bytes.load_u32_le(e.rec[0], at - rs + 16) } else { e.rec[0][at - rs + 15].to_u32() * 0x01010101 }
+    let tops = [e.above[mbx * 9], e.above[mbx * 9 + 1], e.above[mbx * 9 + 2], e.above[mbx * 9 + 3]]
+    let edge = [0u8; 16]
+    let preds = [0u8; 160]
+    let kept = std.simd.u8x16.splat(0)
+    for b in 0..16u64 {
+        let x = b & 3
+        let y = b >> 2
+        let o = at + y * 4 * rs + x * 4
+        for i in 0..4u64 { edge[i] = e.rec[0][o + (3 - i) * rs - 1] }
+        edge[4] = e.rec[0][o - rs - 1]
+        std.bytes.store_u32_le_slice(mut edge, 5, std.bytes.load_u32_le(e.rec[0], o - rs))
+        std.bytes.store_u32_le_slice(mut edge, 9, if x == 3 { corner } else { std.bytes.load_u32_le(e.rec[0], o - rs + 4) })
+        edge[13] = edge[12]
+        edge[14] = edge[0]
+        edge[15] = edge[0]
+        vp8_all_modes4(edge, mut preds)
+        let block = std.simd.u8x16.load(src, b * 16)
+        let up = (if y == 0 { e.above_modes[mbx * 4 + x] } else { out.modes[b - 4] }).to_u64()
+        let beside = (if x == 0 { e.left_modes[y] } else { out.modes[b - 1] }).to_u64()
+        let row = (up * 10 + beside) * 10
+        // The three most promising modes, each as its score before coding a residual, times 16, plus the mode.
+        let likely = [std.u64.MAX; 3]
+        for m in 0..10u64 {
+            let a = vp8_score(vp8_error4(block, std.simd.u8x16.load(preds, m * 16)), e.costs.mode4[row + m], e.lambda) * 16 + m
+            let b = std.num.max<u64>(likely[0], a)
+            let c = std.num.max<u64>(likely[1], b)
+            likely = [std.num.min<u64>(likely[0], a), std.num.min<u64>(likely[1], b), std.num.min<u64>(likely[2], c)]
+        }
+        let near = if x == 0 { e.left[y] } else if out.levels[b - 1].end > 0 { 1 } else { 0 }
+        let ctx = (tops[x] + near).to_u32()
+        let best = std.u64.MAX
+        for guess in likely {
+            let m = guess & 15
+            // Bits alone can rule a mode out before the work of measuring its error.
+            if vp8_score(0, e.costs.mode4[row + m], e.lambda) >= best { continue }
+            let pred = std.simd.u8x16.load(preds, m * 16)
+            let c = vp8_fdct(block, pred)
+            let l = vp8_quantize(mut c, e.y1)
+            let cost = e.costs.mode4[row + m] + vp8_block_cost(e.costs, VP8_Y_WITH_DC, 0, ctx, l)
+            if vp8_score(0, cost, e.lambda) >= best { continue }
+            let made = vp8_undo(l.end, c, pred)
+            let score = vp8_score(vp8_error4(block, made), cost, e.lambda)
+            if score < best {
+                best = score
+                out.modes[b] = m.to_u8()
+                out.levels[b] = l
+                kept = made
+            }
+        }
+        tops[x] = if out.levels[b].end > 0 { 1 } else { 0 }
+        vp8_store4(kept, mut e.rec[0], o, rs)
+        out.score += best
+        if out.score >= limit { return .None }
+    }
+    .Some(out)
+}
+
+/// Both chroma planes with the best shared mode, left in `e.rec`.
+@overflow(wrap)
+priv fn vp8_choose_chroma(mut e: Vp8Encoder, src: [u8], at: u64, rs: u64, mbx: u64, mby: u64) -> (u8, [Vp8Levels; 8]) {
+    let best = std.u64.MAX
+    let mode: u8 = 0
+    let kept = [VP8_NO_LEVELS; 8]
+    let out = [0u8; 128]
+    let pred = [0u8; 64]
+    let work = [0u8; 128]
+    for m in 0..4u32 {
+        let bits: u32 = match m {
+            0 => vp8_cost(e.costs.bit, 0, 142),
+            2 => vp8_cost(e.costs.bit, 1, 142) + vp8_cost(e.costs.bit, 0, 114),
+            3 => vp8_cost(e.costs.bit, 1, 142) + vp8_cost(e.costs.bit, 1, 114) + vp8_cost(e.costs.bit, 0, 183),
+            _ => vp8_cost(e.costs.bit, 1, 142) + vp8_cost(e.costs.bit, 1, 114) + vp8_cost(e.costs.bit, 1, 183),
+        }
+        let levels = [VP8_NO_LEVELS; 8]
+        let error: u32 = 0
+        for n in 0..8u64 {
+            let c = n >> 2
+            let b = n & 3
+            let x = b & 1
+            let y = b >> 1
+            if b == 0 { vp8_predict_square(e.rec[c + 1], at, rs, 2, mby > 0, mbx > 0, m, mut pred) }
+            let block = std.simd.u8x16.load(src, n * 16)
+            let base = std.simd.u8x16.load(pred, b * 16)
+            let k = vp8_fdct(block, base)
+            let l = vp8_quantize(mut k, e.uv)
+            let up = if y == 0 { e.above[mbx * 9 + 4 + c * 2 + x] } else if levels[n - 2].end > 0 { 1 } else { 0 }
+            let near = if x == 0 { e.left[4 + c * 2 + y] } else if levels[n - 1].end > 0 { 1 } else { 0 }
+            bits += vp8_block_cost(e.costs, VP8_UV, 0, (up + near).to_u32(), l)
+            levels[n] = l
+            let made = vp8_undo(l.end, k, base)
+            std.simd.u8x16.store(made, mut work, n * 16)
+            error += vp8_error4(block, made)
+            if vp8_score(error, bits, e.lambda) >= best { break }
+        }
+        let score = vp8_score(error, bits, e.lambda)
+        if score < best { best = score; mode = m.to_u8(); kept = levels; out = work }
+    }
+    for c in 0..2u64 { vp8_scatter(out[c * 64..c * 64 + 64], 2, mut e.rec[c + 1], at, rs) }
+    (mode, kept)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp8_token(mut e: Vp8Encoder, token: u32) {
+    e.tokens.push(token.to_u16())
+    e.seen[token] += 1
+}
+
+/// Records a block's decisions. Returns 1 when it had levels.
+@overflow(wrap)
+priv fn vp8_record(mut e: Vp8Encoder, kind: u32, first: u32, ctx: u32, levels: view Vp8Levels) -> u8 {
+    let at = vp8_prob_at(kind, first, ctx).to_u32() * 2
+    if levels.end <= first { vp8_token(mut e, at); return 0 }
+    vp8_token(mut e, at + 1)
+    for n in first..levels.end {
+        let v = levels.v[n].to_i32()
+        if v == 0 { vp8_token(mut e, at + 2); at = vp8_prob_at(kind, n + 1, 0).to_u32() * 2; continue }
+        vp8_token(mut e, at + 3)
+        let a = (if v < 0 { -v } else { v }).to_u32()
+        for i in e.costs.starts[a]..e.costs.starts[a + 1] {
+            let p = e.costs.paths[i].to_u32()
+            vp8_token(mut e, if p < VP8_FIXED * 2 { at + p } else { p })
+        }
+        vp8_token(mut e, (VP8_FIXED + 128) * 2 + (if v < 0 { 1 } else { 0 }))
+        if n == 15 { break }
+        at = vp8_prob_at(kind, n + 1, if a > 1 { 2 } else { 1 }).to_u32() * 2
+        vp8_token(mut e, at + (if n + 1 < levels.end { 1 } else { 0 }))
+    }
+    1
+}
+
+/// The probability that fits what was seen, if it saves more than it costs to send.
+@overflow(wrap)
+priv fn vp8_fit(bit: [u32], old: u32, update: u32, zeros: u32, ones: u32) -> u32 {
+    let total = zeros + ones
+    if total == 0 { return old }
+    let p = 255 - (ones.to_u64() * 255 / total.to_u64()).to_u32()
+    if p == 0 { p = 1 }
+    let keep = vp8_coded(bit, old, zeros, ones) + vp8_cost(bit, 0, update).to_u64()
+    if vp8_coded(bit, p, zeros, ones) + vp8_cost(bit, 1, update).to_u64() + 2048 < keep { p } else { old }
+}
+
+@inline
+@overflow(wrap)
+priv fn vp8_coded(bit: [u32], p: u32, zeros: u32, ones: u32) -> u64 {
+    zeros.to_u64() * vp8_cost(bit, 0, p).to_u64() + ones.to_u64() * vp8_cost(bit, 1, p).to_u64()
+}
+
+/// The quantizer index for a quality, on libwebp's curve.
+priv fn vp8_quality_index(quality: u32) -> u32 {
+    let c = quality.to_f64() / 100.0
+    let linear = if c < 0.75 { c * 2.0 / 3.0 } else { 2.0 * c - 1.0 }
+    // Cube root by Newton's method.
+    let r: f64 = 1.0
+    for _ in 0..40u32 { r = r - (r * r * r - linear) / (3.0 * r * r) }
+    let q = 127.0 * (1.0 - r)
+    if q <= 0.0 { 0 } else { std.num.min<u32>(127, q.to_u32()) }
+}
+
+/// Encodes video-range planes, padded to whole macroblocks, as a VP8 key frame.
+@overflow(wrap)
+pub fn vp8_encode(w: u32, h: u32, y: [u8], ys: u64, cb: [u8], cr: [u8], cs: u64, quality: u32) -> Vec<u8> {
+    let mbw = ((w + 15) / 16).to_u64()
+    let mbh = ((h + 15) / 16).to_u64()
+    let index = vp8_quality_index(quality)
+    let dc = VP8_DEQUANT_DC[index].to_i32()
+    let ac = VP8_DEQUANT_AC[index].to_i32()
+    let y1 = vp8_step(dc, ac, 96, 110)
+    let rs = mbw * 16 + 24
+    let rc = mbw * 8 + 24
+    let rec_y: Vec<u8> = Vec.filled(rs * (mbh * 16 + 1), 127)
+    let rec_u: Vec<u8> = Vec.filled(rc * (mbh * 8 + 1), 127)
+    let rec_v: Vec<u8> = Vec.filled(rc * (mbh * 8 + 1), 127)
+    for i in 1..mbh * 16 + 1 { rec_y[i * rs + 15] = 129 }
+    for i in 1..mbh * 8 + 1 { rec_u[i * rc + 15] = 129; rec_v[i * rc + 15] = 129 }
+    let e = Vp8Encoder {
+        mbw, mbh,
+        y1_rest: vp8_without_dc(y1), y1: move y1,
+        y2: vp8_step(dc * 2, std.num.max<i32>(8, ac * 155 / 100), 96, 108),
+        uv: vp8_step(VP8_DEQUANT_DC[std.num.min<u32>(index, 117)].to_i32(), ac, 110, 115),
+        lambda: std.num.max<u64>(1, ac.to_u64() * ac.to_u64() * VP8_LAMBDA / 1024),
+        rec: [move rec_y, move rec_u, move rec_v],
+        above: Vec.filled(mbw * 9, 0), left: [0; 9], above_modes: Vec.filled(mbw * 4, 0), left_modes: [0; 4],
+        costs: vp8_costs(), probs: VP8_DEFAULT_TOKEN_PROB, seen: [0; 2624],
+        tokens: Vec.with_capacity<u16>(mbw * mbh * 128), blocks: Vec.with_capacity_u8(mbw * mbh * 20),
+    }
+    vp8_refresh_costs(mut e.costs, e.probs)
+    let whole = [0u8; 256]
+    let source = [0u8; 256]
+    let colours = [0u8; 128]
+    let refresh = std.num.max<u64>(96, mbw * mbh / 8)
+    let skipped: u64 = 0
+    for my in 0..mbh {
+        e.left = [0; 9]
+        e.left_modes = [0; 4]
+        for mx in 0..mbw {
+            let n = my * mbw + mx
+            if n > 0 && n % refresh == 0 {
+                let probs = e.probs
+                for i in 0..1056u64 { probs[i] = vp8_fit(e.costs.bit, probs[i].to_u32(), VP8_TOKEN_UPDATE[i].to_u32(), e.seen[i * 2], e.seen[i * 2 + 1]).to_u8() }
+                vp8_refresh_costs(mut e.costs, probs)
+            }
+            vp8_gather(y, my * 16 * ys + mx * 16, ys, 4, mut source)
+            vp8_gather(cb, my * 8 * cs + mx * 8, cs, 2, mut colours[0..64])
+            vp8_gather(cr, my * 8 * cs + mx * 8, cs, 2, mut colours[64..128])
+            let at = (my * 16 + 1) * rs + 16 + mx * 16
+            let luma = vp8_try16(e, source, at, rs, mx, my, mut whole)
+            let is16 = true
+            if vp8_try4(mut e, source, at, rs, mx, luma.score) is .Some(fine) { luma = fine; is16 = false }
+            else { vp8_scatter(whole, 4, mut e.rec[0], at, rs) }
+            let (chroma_mode, chroma) = vp8_choose_chroma(mut e, colours, (my * 8 + 1) * rc + 16 + mx * 8, rc, mx, my)
+            let any = luma.y2.end
+            for l in luma.levels { any |= l.end }
+            for l in chroma { any |= l.end }
+            e.blocks.push(if any == 0 { 1 } else { 0 })
+            e.blocks.push(if is16 { 1 } else { 0 })
+            e.blocks.push(luma.modes[0])
+            e.blocks.push(chroma_mode)
+            for m in luma.modes { e.blocks.push(m) }
+            for i in 0..4u64 { e.above_modes[mx * 4 + i] = luma.modes[12 + i]; e.left_modes[i] = luma.modes[i * 4 + 3] }
+            let up = mx * 9
+            if any == 0 {
+                skipped += 1
+                for i in 0..8u64 { e.above[up + i] = 0; e.left[i] = 0 }
+                if is16 { e.above[up + 8] = 0; e.left[8] = 0 }
+                continue
+            }
+            if is16 {
+                let ctx = (e.above[up + 8] + e.left[8]).to_u32()
+                let nz = vp8_record(mut e, VP8_Y2, 0, ctx, luma.y2)
+                e.above[up + 8] = nz
+                e.left[8] = nz
+            }
+            for b in 0..16u64 {
+                let ctx = (e.above[up + (b & 3)] + e.left[b >> 2]).to_u32()
+                let nz = if is16 { vp8_record(mut e, VP8_Y_AFTER_Y2, 1, ctx, luma.levels[b]) }
+                    else { vp8_record(mut e, VP8_Y_WITH_DC, 0, ctx, luma.levels[b]) }
+                e.above[up + (b & 3)] = nz
+                e.left[b >> 2] = nz
+            }
+            for b in 0..8u64 {
+                let c = 4 + (b >> 2) * 2
+                let ctx = (e.above[up + c + (b & 1)] + e.left[c + ((b >> 1) & 1)]).to_u32()
+                let nz = vp8_record(mut e, VP8_UV, 0, ctx, chroma[b])
+                e.above[up + c + (b & 1)] = nz
+                e.left[c + ((b >> 1) & 1)] = nz
+            }
+        }
+    }
+    vp8_assemble(e, w, h, index, ac.to_u32(), skipped)
+}
+
+/// Rate against distortion; larger saves bits. Times the squared step over 1024.
+priv const VP8_LAMBDA: u64 = 20
+
+@overflow(wrap)
+priv fn vp8_assemble(e: view Vp8Encoder, w: u32, h: u32, index: u32, ac: u32, skipped: u64) -> Vec<u8> {
+    let head = vp8_writer()
+    vp8_put_uint(mut head, 0, 3) // colour space, clamping, segments
+    // The filter strength libwebp gives this step by default.
+    let level = (ac >> 2) * 300 / 256
+    vp8_put_uint(mut head, 0, 1) // normal filter
+    vp8_put_uint(mut head, if level < 2 { 0 } else { std.num.min<u32>(63, level) }, 6)
+    vp8_put_uint(mut head, 0, 6) // sharpness, no deltas, one partition
+    vp8_put_uint(mut head, index, 7)
+    vp8_put_uint(mut head, 0, 6) // no step deltas, nothing to refresh
+    let probs = e.probs
+    for i in 0..1056u64 {
+        let update = VP8_TOKEN_UPDATE[i].to_u32()
+        let old = probs[i].to_u32()
+        let p = vp8_fit(e.costs.bit, old, update, e.seen[i * 2], e.seen[i * 2 + 1])
+        vp8_put(mut head, if p != old { 1 } else { 0 }, update)
+        if p != old { vp8_put_uint(mut head, p, 8); probs[i] = p.to_u8() }
+    }
+    let total = e.mbw * e.mbh
+    let skip_prob = std.num.max<u64>(1, (total - skipped) * 255 / total).to_u32()
+    vp8_put_uint(mut head, 1, 1)
+    vp8_put_uint(mut head, skip_prob, 8)
+    let above: Vec<u8> = Vec.filled(e.mbw * 4, 0)
+    for my in 0..e.mbh {
+        let left = [0u8; 4]
+        for mx in 0..e.mbw {
+            let b = (my * e.mbw + mx) * 20
+            vp8_put(mut head, e.blocks[b].to_u32(), skip_prob)
+            let is16 = e.blocks[b + 1].to_u32()
+            let mode = e.blocks[b + 2]
+            vp8_put(mut head, is16, 145)
+            if is16 != 0 {
+                vp8_put(mut head, if mode & 1 != 0 { 1 } else { 0 }, 156)
+                if mode & 1 == 0 { vp8_put(mut head, if mode == 2 { 1 } else { 0 }, 163) }
+                else { vp8_put(mut head, if mode == 1 { 1 } else { 0 }, 128) }
+                for i in 0..4u64 { above[mx * 4 + i] = mode; left[i] = mode }
+            } else {
+                for i in 0..16u64 {
+                    let m = e.blocks[b + 4 + i]
+                    let base = (above[mx * 4 + (i & 3)].to_u64() * 10 + left[i >> 2].to_u64()) * 9
+                    for p in VP8_MODE4_PATHS[m] { vp8_put(mut head, p.to_u32() & 1, VP8_PRED_PROB[base + (p >> 1).to_u64()].to_u32()) }
+                    above[mx * 4 + (i & 3)] = m
+                    left[i >> 2] = m
+                }
+            }
+            let chroma = e.blocks[b + 3]
+            vp8_put(mut head, if chroma != 0 { 1 } else { 0 }, 142)
+            if chroma != 0 {
+                vp8_put(mut head, if chroma != 2 { 1 } else { 0 }, 114)
+                if chroma != 2 { vp8_put(mut head, if chroma != 3 { 1 } else { 0 }, 183) }
+            }
+        }
+    }
+    let slots: Vec<u8> = probs.to_vec()
+    for p in 0..256u32 { slots.push(p.to_u8()) }
+    let body = vp8_writer()
+    vp8_put_tokens(mut body, e.tokens, slots)
+    let first = vp8_finish_writer(move head)
+    let second = vp8_finish_writer(move body)
+    let tag = (first.len().to_u32() << 5) | 0x10
+    let out: Vec<u8> = Vec.with_capacity_u8(first.len() + second.len() + 10)
+    out.push_bytes([(tag & 255).to_u8(), ((tag >> 8) & 255).to_u8(), ((tag >> 16) & 255).to_u8(), 0x9d, 0x01, 0x2a,
+        (w & 255).to_u8(), (w >> 8).to_u8(), (h & 255).to_u8(), (h >> 8).to_u8()])
+    out.push_bytes(first)
+    out.push_bytes(second)
+    out
+}

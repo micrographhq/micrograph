@@ -1,0 +1,207 @@
+/// Inflate a piece at a time, from input that arrives a piece at a time too, for files and rasters too large to hold.
+/// Uses the table decoders in `inflate.blood`.
+namespace image.png
+
+/// How far back a match can reach, so how much finished output has to stay.
+priv const HISTORY: u64 = 32768
+priv const PIECE: u64 = 131072
+/// The table decoders stop this far before the end of their output.
+priv const ROOM: u64 = 288
+/// With this much input left, a block's header or any one symbol is all there.
+priv const ENOUGH: u64 = 1024
+
+@derive(Copy, Eq)
+priv enum Block { Start, Head, Codes, Stored, Done }
+
+/// What [[Inflater.more]] came to: a piece, the end of the input so far, or damage.
+@derive(Copy, Eq)
+pub enum Step { Piece, Hungry, Damaged }
+
+/// The bytes made by the last [[Inflater.more]] are `out[from..pos]`, once `partly` is false.
+pub struct Inflater {
+    out: Vec<u8>,
+    from: u64,
+    pos: u64,
+    /// The input ran out before the piece was full.
+    partly: bool,
+    block: Block,
+    last: bool,
+    /// Bytes left in a stored block.
+    stored: u64,
+    /// Whether the literal table is worth reading several symbols at a time.
+    many: bool,
+    window: u64,
+    bits: FastBits,
+    base: Vec<u32>,
+    lit: Vec<u32>,
+    dist: Vec<u32>,
+}
+
+/// Ready for the start of a zlib stream.
+pub fn inflater() -> Inflater {
+    Inflater {
+        out: Vec.filled(PIECE + 16, 0), from: 0, pos: 0, partly: false, block: .Start, last: false, stored: 0, many: false,
+        window: 0, bits: FastBits { at: 0, buf: 0, cnt: 0 },
+        base: Vec.filled(GEN_LIT_SIZE, GNL_BAD), lit: Vec.filled(GEN_LIT_CAP, GNL_BAD), dist: Vec.filled(GEN_DIST_CAP, GNL_BAD),
+    }
+}
+
+/// Reads the zlib header. False when it is not valid.
+priv fn read_start(z: [u8], mut s: Inflater) -> bool {
+    if z.len() < 2 { return false }
+    let cmf = z[0].to_u32()
+    let flg = z[1].to_u32()
+    if (cmf & 15) != 8 || (cmf >> 4) > 7 || (cmf * 256 + flg) % 31 != 0 || (flg & 0x20) != 0 { return false }
+    s.window = 1u64 << ((cmf >> 4) + 8).to_u64()
+    s.bits.at = 2
+    s.block = .Head
+    true
+}
+
+priv fn read_block(z: [u8], mut s: Inflater) -> bool {
+    let b = s.bits
+    let head = match fast_take(z, mut b, 3) { .Some(v) => v, .None => return false }
+    s.last = (head & 1) != 0
+    let kind = head >> 1
+    if kind == 0 {
+        let at = b.at - (b.cnt >> 3)
+        if at > z.len() || z.len() - at < 4 { return false }
+        let sizes = std.bytes.load_u32_le(z, at).to_u64()
+        s.stored = sizes & 0xffff
+        if (s.stored ^ 0xffff) != (sizes >> 16) { return false }
+        s.bits = FastBits { at: at + 4, buf: 0, cnt: 0 }
+        s.block = .Stored
+        return true
+    }
+    if kind == 3 { return false }
+    let lengths = [0u8; 320]
+    let hlit: u64 = 288
+    let hdist: u64 = 32
+    if kind == 1 {
+        for i in 0..144u64 { lengths[i] = 8 }
+        for i in 144..256u64 { lengths[i] = 9 }
+        for i in 256..280u64 { lengths[i] = 7 }
+        for i in 280..288u64 { lengths[i] = 8 }
+        for i in 288..320u64 { lengths[i] = 5 }
+    } else {
+        let (l, d, _) = match read_dyn_lengths(z, mut b, mut lengths) { .Some(v) => v, .None => return false }
+        hlit = l
+        hdist = d
+    }
+    let base = s.base.view_of_mut()
+    let lit = s.lit.view_of_mut()
+    let dist = s.dist.view_of_mut()
+    let mode = build_gen_lit(lengths, hlit, mut base, mut lit)
+    if mode == 0 || !build_gen_dist(lengths, hlit, hdist, mut dist) { return false }
+    s.many = mode == 2
+    s.bits = b
+    s.block = .Codes
+    true
+}
+
+/// Forgets the input that has been read, and returns how much of it that is. The next `z` begins after it.
+pub fn Inflater.forget(mut s: Inflater) -> u64 {
+    // A stored block goes back for the whole bytes in `buf`.
+    let used = s.bits.at - (s.bits.cnt >> 3)
+    s.bits.at -= used
+    used
+}
+
+/// Makes the next piece, which is empty once the stream has ended. `ended` says that no input follows `z`. Without it,
+/// this can stop hungry, to go on with the same piece when called again with more.
+pub fn Inflater.more(mut s: Inflater, z: [u8], ended: bool) -> Step {
+    if !s.partly {
+        if s.pos > HISTORY {
+            s.out.copy_within(0, s.pos - HISTORY, HISTORY)
+            s.pos = HISTORY
+        }
+        s.from = s.pos
+    }
+    s.partly = false
+    while s.pos <= PIECE - ROOM {
+        if s.block == .Done { break }
+        if !ended && s.bits.at + ENOUGH > z.len() {
+            s.partly = true
+            return .Hungry
+        }
+        match s.block {
+            .Done => {},
+            .Start => { if !read_start(z, mut s) { return .Damaged } },
+            .Head => { if !read_block(z, mut s) { return .Damaged } },
+            .Stored => {
+                let n = std.num.min<u64>(s.stored, PIECE - s.pos)
+                if s.bits.at > z.len() { return .Damaged }
+                if n > z.len() - s.bits.at {
+                    if ended { return .Damaged }
+                    n = z.len() - s.bits.at
+                }
+                let out = s.out.view_of_mut()
+                copy_bytes_slice(mut out, s.pos, z, s.bits.at, n)
+                s.pos += n
+                s.bits.at += n
+                s.stored -= n
+                if s.stored == 0 { s.block = if s.last { .Done } else { .Head } }
+            },
+            .Codes => {
+                let b = s.bits
+                let pos = s.pos
+                let out = s.out.view_of_mut()
+                let end = if s.many { decode_gen_fast(z, s.lit.view_of(), s.dist.view_of(), s.window, PIECE, mut b, mut pos, mut out) }
+                    else { decode_gen_single(z, s.base.view_of(), s.lit.view_of(), s.dist.view_of(), s.window, PIECE, mut b, mut pos, mut out) }
+                // Either the piece is full or `z` is about to end. Where the input ends too, symbols go one by one.
+                if end == 0 && ended && pos <= PIECE - ROOM {
+                    end = decode_gen_last(z, s.base.view_of(), s.lit.view_of(), s.dist.view_of(), s.window, PIECE - ROOM, mut b, mut pos, mut out)
+                }
+                s.bits = b
+                s.pos = pos
+                if end == 2 { return .Damaged }
+                if end == 1 { s.block = if s.last { .Done } else { .Head } }
+            },
+        }
+    }
+    .Piece
+}
+
+/// One symbol of either table. `bits` is the root table's width and `more` its subtables' mask. `None` for a code that
+/// does not exist or runs past the input.
+@inline
+@overflow(wrap)
+priv fn next_code(z: [u8], root: [u32], sub: [u32], bits: u64, more: u64, tag: u32, mut b: FastBits) -> Option<u32> {
+    if b.cnt < 15 { fast_refill(z, mut b) }
+    let e = root[b.buf & ((1u64 << bits) - 1)]
+    let used: u64 = 0
+    if (e & tag) == GNL_SUB {
+        e = sub[(e >> 14).to_u64() + ((b.buf >> bits) & more)]
+        used = bits
+    }
+    let width = (e & 15).to_u64()
+    if (e & tag) == GNL_BAD || width == 0 || used + width > b.cnt { return .None }
+    b.buf >>= used + width
+    b.cnt -= used + width
+    .Some(e)
+}
+
+/// The table decoders' slow twin, for the end of the input. Returns 0 once past `stop`, 1 = end of block, 2 = malformed.
+@overflow(wrap)
+priv fn decode_gen_last(z: [u8], base: [u32], lit: [u32], dist: [u32], window: u64, stop: u64, mut b: FastBits, mut pos_io: u64, mut out: [u8]) -> u8 {
+    let pos = pos_io
+    while pos <= stop {
+        let .Some(e) = next_code(z, base, lit, GEN_LIT_BITS, 15, GNL_TAG_MASK, mut b) else { return 2 }
+        if (e & GNL_CNT_MASK) != 0 {
+            out[pos] = (e >> 8).to_u8()
+            pos += 1
+            continue
+        }
+        if (e & GNL_KIND_MASK) == GNL_EOB { pos_io = pos; return 1 }
+        let .Some(more) = fast_take(z, mut b, ((e >> 10) & 15).to_u64()) else { return 2 }
+        let length = (e >> 14).to_u64() + more
+        let .Some(d) = next_code(z, dist, dist, GEN_DIST_BITS, 31, GNL_KIND_MASK, mut b) else { return 2 }
+        let .Some(far) = fast_take(z, mut b, ((d >> 10) & 15).to_u64()) else { return 2 }
+        let distance = (d >> 14).to_u64() + far
+        if distance == 0 || distance > pos || distance > window { return 2 }
+        for k in 0..length { out[pos + k] = out[pos + k - distance] }
+        pos += length
+    }
+    pos_io = pos
+    0
+}

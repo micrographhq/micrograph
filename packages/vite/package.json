@@ -1,0 +1,35 @@
+{
+  "name": "@micrograph/vite",
+  "version": "0.2.1",
+  "description": "Vite plugin that turns imported images into responsive WebP, JPEG and PNG copies",
+  "keywords": ["vite-plugin", "image", "responsive-images", "srcset", "webp", "blurhash", "micrograph"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micrographhq/micrograph.git",
+    "directory": "packages/vite"
+  },
+  "homepage": "https://micrograph.dev/docs/vite/",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./client": {
+      "types": "./client.d.ts"
+    }
+  },
+  "files": ["index.mjs", "images.mjs", "index.d.mts", "client.d.ts"],
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@micrograph/core": "^0.7.0"
+  },
+  "peerDependencies": {
+    "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6"
+  },
+  "publishConfig": { "access": "public" }
+}

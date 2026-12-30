@@ -1,0 +1,105 @@
+/// Forward DCT and quantization for JPEG encoding.
+namespace image.jpeg
+
+@inline(always)
+@overflow(wrap)
+priv fn narrow_i32x8(v: simd<i32, 8>) -> simd<i16, 8> {
+    let a = v.to_array()
+    std.simd.i16x8.from_array([
+        a[0].to_i16(), a[1].to_i16(), a[2].to_i16(), a[3].to_i16(),
+        a[4].to_i16(), a[5].to_i16(), a[6].to_i16(), a[7].to_i16(),
+    ])
+}
+
+/// Populate the map from each eight-lane inverted zero mask (`value == 0`) for one
+/// row to AC positions in zigzag scan order (bit 0 cleared), in place.
+pub fn init_ac_positions(mut positions: [u64; 2048]) {
+    for k in 1..64u64 {
+        let slot = ZIGZAG[k].to_u64()
+        let row = slot >> 3
+        let bit = 1u64 << (slot & 7)
+        let base = row * 256
+        let kbit = 1u64 << k
+        for inv in 0..255u64 {
+            if (inv & bit) == 0 {
+                positions[base + inv] |= kbit
+            }
+        }
+    }
+}
+
+/// AC coefficients under this many 64ths of a step become zero, though half a step would round to one.
+/// Small ones cost more bits than they are worth.
+priv const DEAD_ZONE: i32 = 38
+
+/// Magnitudes are truncated by 8 before rounding to nearest. Those under `least` become zero.
+priv struct Quantizer {
+    bias: [i32; 64],
+    reciprocal: [i32; 64],
+    least: [i32; 64],
+}
+
+priv fn quantizer(q: [u16; 64]) -> Quantizer {
+    let result = Quantizer { bias: [0; 64], reciprocal: [0; 64], least: [0; 64] }
+    for i in 0..64u32 {
+        let divisor = q[i].to_i32()
+        result.bias[i] = 4 * divisor
+        result.reciprocal[i] = (1048576 + divisor - 1) / divisor
+        if i > 0 { result.least[i] = divisor * DEAD_ZONE / 8 }
+    }
+    result
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn forward8_i32(v: [simd<i32, 8>; 8], shift: i32) -> [simd<i32, 8>; 8] {
+    let s0 = v[0] + v[7]; let s1 = v[1] + v[6]; let s2 = v[2] + v[5]; let s3 = v[3] + v[4]
+    let a = v[3] - v[4]; let b = v[2] - v[5]; let c = v[1] - v[6]; let d = v[0] - v[7]
+    let t0 = s0 + s3; let t1 = s1 + s2; let t2 = s1 - s2; let t3 = s0 - s3
+    let bias = lanes8(1 << (shift - 1))
+    let even = (t2 + t3) * lanes8(4433) + bias
+    let z1 = (a + d) * lanes8(7373)
+    let z2 = (b + c) * lanes8(20995)
+    let z5 = (a + c + b + d) * lanes8(9633) + lanes8(1024)
+    let z3 = z5 - (a + c) * lanes8(16069)
+    let z4 = z5 - (b + d) * lanes8(3196)
+    let n = lanes8(shift)
+    [
+        (((t0 + t1) << lanes8(13)) + bias) >> n,
+        (d * lanes8(12299) - z1 + z4) >> n,
+        (even + t3 * lanes8(6270)) >> n,
+        (c * lanes8(25172) - z2 + z3) >> n,
+        (((t0 - t1) << lanes8(13)) + bias) >> n,
+        (b * lanes8(16819) - z2 + z4) >> n,
+        (even - t2 * lanes8(15137)) >> n,
+        (a * lanes8(2446) - z1 + z3) >> n,
+    ]
+}
+
+@overflow(wrap)
+priv fn fdct_quant(data: view [i32; 64], mut out: [i16; 256], quant: view Quantizer, positions: view [u64; 2048]) -> u64 {
+    let zero = lanes8(0)
+    let d: [i32] = data[0..64]
+    let rows = [
+        std.simd.i32x8.load_slice(d, 0), std.simd.i32x8.load_slice(d, 8),
+        std.simd.i32x8.load_slice(d, 16), std.simd.i32x8.load_slice(d, 24),
+        std.simd.i32x8.load_slice(d, 32), std.simd.i32x8.load_slice(d, 40),
+        std.simd.i32x8.load_slice(d, 48), std.simd.i32x8.load_slice(d, 56),
+    ]
+    let pass1 = forward8_i32(transpose8_fast(rows), 11)
+    let v = forward8_i32(transpose8_fast(pass1), 15)
+    let active: u64 = 0
+    for i in 0..8u64 {
+        let at = i * 8
+        let row = v[i]
+        let sign = row >> lanes8(31)
+        let mag = std.simd.i32x8.max(row, zero - row) & lanes8(-8)
+        let biased = (mag + std.simd.i32x8.load_slice(quant.bias, at)) >> lanes8(3)
+        let nearest = (biased * std.simd.i32x8.load_slice(quant.reciprocal, at)) >> lanes8(20)
+        let value = std.simd.i32x8.select(mag < std.simd.i32x8.load_slice(quant.least, at), zero, nearest)
+        std.simd.i16x8.store_slice(narrow_i32x8((value ^ sign) - sign), mut out, at)
+        let inv = std.simd.boolx8.bitmask(value == zero).to_u64()
+        active |= positions[i * 256 + (inv & 255)]
+    }
+    active
+}

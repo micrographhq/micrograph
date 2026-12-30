@@ -1,0 +1,62 @@
+---
+import Base from './Base.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  here?: '/' | '/compare' | '/docs';
+  hidden?: boolean;
+  canonicalPath?: string;
+  markdownPath?: string;
+  jsonLd?: Record<string, unknown> | Record<string, unknown>[];
+}
+
+const props = Astro.props;
+---
+<Base {...props}>
+  <slot name="head" slot="head" />
+  <main id="sheet">
+    <canvas id="field" aria-hidden="true"></canvas>
+    <i class="cell"></i>
+    <i class="cell"></i>
+    <div>
+      <slot />
+    </div>
+  </main>
+  <script type="module" src="/smear.js"></script>
+</Base>
+
+<style is:global>
+  #sheet {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: clamp(128px, 11vw, 150px) max(6vw, 20px) clamp(64px, 10vw, 144px);
+  }
+  #field { position: absolute; z-index: -1; left: 0; top: 0; image-rendering: pixelated; }
+  .cell { position: absolute; z-index: -1; aspect-ratio: 1; border-radius: 50%; }
+  .cell:nth-of-type(1) { width: clamp(340px, 28vw, 440px); right: max(-48px, calc(50vw - 740px)); top: clamp(20px, 4vw, 60px); }
+  .cell:nth-of-type(2) { width: 220px; right: max(6vw, calc(50vw - 600px)); bottom: clamp(36px, 4vw, 60px); }
+  @media (max-width: 1099px) {
+    #sheet { padding-bottom: 260px; }
+    .cell:nth-of-type(1) { width: 130px; left: 20vw; right: auto; top: -98px; }
+    .cell:nth-of-type(2) { width: 180px; right: 12vw; bottom: 34px; }
+  }
+  @media (max-width: 560px) {
+    #sheet { padding-top: 96px; padding-bottom: calc(76vw + 88px); }
+    .cell:nth-of-type(1) { display: none; }
+    .cell:nth-of-type(2) { width: 76vw; right: 12vw; bottom: 44px; }
+  }
+  #sheet > div { max-width: 1240px; margin: auto; }
+  h1 { margin: 0 0 18px; font: clamp(26px, 3.8vw, 40px)/1.15 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
+  #sheet p { margin: 0; color: var(--soft); font-size: 16px; }
+  #sheet > div > p.lead { font-size: clamp(18px, 1.6vw, 21px); line-height: 1.55; }
+  @media (min-width: 1100px) {
+    h1, #sheet > div > p { max-width: calc(100% - 340px); }
+  }
+  #sheet .quiet { color: var(--accent); font-size: 22px; }
+  #sheet .quiet:hover { color: var(--accent-hover); }
+  .tabs { flex-wrap: wrap; justify-content: flex-start; gap: 4px 30px; margin: 0; }
+  .tabs label { font-size: 18px; }
+  h2 { margin: 36px 0 4px; font: 18px/1.4 var(--display); }
+</style>

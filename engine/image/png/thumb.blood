@@ -1,0 +1,686 @@
+namespace image
+
+// PNG to a thumbnail. Rows are inflated, unfiltered, averaged down to at least twice the output size
+// and passed to the JPEG resampler, so no full-size raster exists. Interlaced files hold the
+// picture in seven passes, so those are put together whole first.
+
+/// Rows unfiltered together, since the fast routines take up to eight.
+priv const PNG_BATCH: u64 = 8
+/// As for JPEG. It bounds the row buffers, whatever the header claims.
+priv const PNG_MAX_SIDE: u32 = 65535
+priv const PNG_MAX_PROFILE: u64 = 1 << 20
+
+/// The first chunk called `name`, unchecked, or an empty slice.
+priv fn png_find(data: [u8], name: [u8]) -> [u8] {
+    let at: u64 = 8
+    while at + 12 <= data.len() {
+        let len = be32(data, at).to_u64()
+        if len > data.len() - at - 12 { break }
+        if data[at + 4..at + 8].eq(name) { return data[at + 8..at + 8 + len] }
+        at += 12 + len
+    }
+    data[0..0]
+}
+
+pub fn is_png(b: [u8]) -> bool { b.len() >= 8 && b[0..8].eq(b"\x89PNG\x0d\x0a\x1a\x0a") }
+
+/// The TIFF structure in the eXIf chunk, or an empty slice.
+pub fn png_exif(data: [u8]) -> [u8] { png_find(data, b"eXIf") }
+
+/// The colour profile in the iCCP chunk, or nothing when it is absent, damaged or over a megabyte.
+pub fn png_profile(data: [u8]) -> Vec<u8> {
+    let chunk = png_find(data, b"iCCP")
+    let at: u64 = 0
+    while at < chunk.len() && chunk[at] != 0 { at += 1 }
+    // The name's end, then the compression method.
+    if at + 2 > chunk.len() || chunk[at + 1] != 0 { return [] }
+    let z = chunk[at + 2..chunk.len()]
+    let s = png.inflater()
+    let out: Vec<u8> = []
+    while true {
+        if s.more(z, true) != .Piece { return [] }
+        if s.pos == s.from { return out }
+        out.push_bytes(s.out[s.from..s.pos])
+        if out.len() > PNG_MAX_PROFILE { return [] }
+    }
+    out
+}
+
+/// Where the image data's chunks end. A file that stops right after them still has the whole picture.
+priv fn png_run(data: [u8], first: PngChunk) -> u64 fails { Error } {
+    let at = first.payload - 8
+    while true {
+        let chunk = png_chunk(data, at)?
+        if !data[at + 4..at + 8].eq(b"IDAT") { break }
+        at = chunk.payload + chunk.len + 4
+        if at == data.len() { break }
+    }
+    at
+}
+
+/// Gathers inflated bytes into rows and undoes their filters.
+priv struct PngLines {
+    stream: png.Inflater,
+    /// A finished row and then up to PNG_BATCH new ones, each behind its filter byte.
+    rows: Vec<u8>,
+    /// How much of `rows` is filled, or 0 before the next batch.
+    filled: u64,
+    stride: u64,
+    bpp: u64,
+}
+
+/// Starts on a pass of `row_bytes` a row. The row above the first one counts as zeros.
+priv fn png_begin(mut l: PngLines, row_bytes: u64, bpp: u64) {
+    l.stride = row_bytes + 1
+    l.bpp = bpp
+    l.filled = 0
+    l.rows = Vec.filled(l.stride * (PNG_BATCH + 1) + 32, 0)
+}
+
+/// Undoing filters eight rows at a time needs 32-byte vectors. WebAssembly has 16-byte ones, and there four rows
+/// at a time took about half as long.
+priv const WIDE_WAVE: bool = std.os.target() != .Wasm
+
+/// Reads the next `count` rows, which start at `stride + 1` and every `stride` after that. False when that takes more
+/// input than `z`, and `ended` is false: then call it again with more.
+priv fn png_next(mut l: PngLines, z: [u8], ended: bool, count: u64) -> bool fails { Error } {
+    let stride = l.stride
+    if l.filled == 0 {
+        // The last row of a full batch, or the zeros before the first.
+        l.rows.copy_within(0, PNG_BATCH * stride, stride)
+        l.filled = stride
+    }
+    let at = l.filled
+    let end = (count + 1) * stride
+    while at < end {
+        if l.stream.partly || l.stream.from == l.stream.pos {
+            match l.stream.more(z, ended) {
+                .Hungry => {
+                    l.filled = at
+                    return false
+                },
+                .Damaged => fail Error.Malformed,
+                .Piece => { if l.stream.from == l.stream.pos { fail Error.Malformed } },
+            }
+        }
+        let n = std.num.min<u64>(end - at, l.stream.pos - l.stream.from)
+        std.buf.copy_from_slice(mut l.rows.items, at, l.stream.out.view_of(), l.stream.from, n)
+        l.stream.from += n
+        at += n
+    }
+    l.filled = 0
+    let bytes = stride - 1
+    let raw = l.rows.view_of_mut()
+    let y: u64 = 1
+    while y <= count {
+        let row = y * stride + 1
+        let filter = raw[row - 1]
+        let same: u64 = 1
+        while y + same <= count && raw[row - 1 + same * stride] == filter { same += 1 }
+        let slow = filter == 3 || filter == 4
+        if WIDE_WAVE && slow && same == 8 && l.bpp == 3 && bytes >= 48 {
+            if filter == 3 { png.wave8_rgb_avg(mut raw, row, row - stride, stride, bytes) }
+            else { png_wave8_rgb(mut raw, row, row - stride, stride, bytes, filter) }
+            y += 8
+        } else if WIDE_WAVE && filter == 4 && same == 8 && l.bpp == 4 && bytes >= 48 {
+            png_wave8_rgba(mut raw, row, row - stride, stride, bytes, filter)
+            y += 8
+        } else if slow && same == 8 && l.bpp == 1 && bytes >= 16 {
+            png_wave8_bpp1(mut raw, row, row - stride, stride, bytes, filter)
+            y += 8
+        } else if slow && same >= 4 && (l.bpp == 3 || l.bpp == 4) && bytes >= 32 {
+            if l.bpp == 3 { png_wave4_rgb(mut raw, row, row - stride, stride, bytes, filter) }
+            else { png_wave4_rgba(mut raw, row, row - stride, stride, bytes, filter) }
+            y += 4
+        } else if slow && same >= 2 && l.bpp == 8 && bytes >= 16 {
+            png_wave2_bpp8(mut raw, row, row - stride, stride, bytes, filter)
+            y += 2
+        } else {
+            png_unfilter_row(mut raw, filter, row, row, row - stride, bytes, l.bpp)?
+            y += 1
+        }
+    }
+    true
+}
+
+/// Averages blocks of `shrink` x `shrink` pixels into rows for the resampler.
+priv struct Shrinker {
+    order: jpeg.Order,
+    direct: bool,
+    mixed: bool,
+    feeds: Vec<Feed>,
+    width: u64,
+    /// 1 for grey, 3 for RGB or 4 for RGBA.
+    channels: u64,
+    has_alpha: bool,
+    shrink: u64,
+    pending: u64,
+    /// Little-endian 16-bit sums, one for each byte of a row, and some padding.
+    sum: Vec<u8>,
+    /// A copy of a row that has transparent pixels, put on white.
+    flat: Vec<u8>,
+    small: Vec<u32>,
+}
+
+/// Puts an RGBA row on white in `out`. Returns false, leaving `out` alone, when it is opaque throughout.
+@overflow(wrap)
+priv fn png_flatten(row: [u8], mut out: [u8]) -> bool {
+    let all: u32 = 0xffff_ffff
+    let n = row.len() / 4
+    for x in 0..n { all &= std.bytes.load_u32_le(row, x * 4) }
+    if (all >> 24) == 255 { return false }
+    let x: u64 = 0
+    while x + 4 <= n {
+        // The same sum as `on_white`, by fading the distance to white, two channels to a word.
+        let p = std.simd.u32x4.load(row, x * 4)
+        let a = p >> std.simd.u32x4.splat(24)
+        let far = p ^ std.simd.u32x4.splat(0xffff_ffff)
+        let mask = std.simd.u32x4.splat(0x00ff_00ff)
+        let eight = std.simd.u32x4.splat(8)
+        let rb = (far & mask) * a + std.simd.u32x4.splat(0x0080_0080)
+        let g = ((far >> eight) & std.simd.u32x4.splat(255)) * a + std.simd.u32x4.splat(128)
+        rb = ((rb + ((rb >> eight) & mask)) >> eight) & mask
+        g = ((g + (g >> eight)) >> eight) << eight
+        let white = ((rb | g) ^ std.simd.u32x4.splat(0x00ff_ffff)) | (a << std.simd.u32x4.splat(24))
+        std.simd.u32x4.store(white, mut out, x * 4)
+        x += 4
+    }
+    while x < n {
+        let p = std.bytes.load_u32_le(row, x * 4)
+        let a = p >> 24
+        std.bytes.store_u32_le_slice(mut out, x * 4, on_white(p, a) | (on_white(p >> 8, a) << 8) | (on_white(p >> 16, a) << 16) | (a << 24))
+        x += 1
+    }
+    true
+}
+
+/// Copies channel `c` of RGB pixels to `out`, 16 at a time. Returns how many it took, leaving the last few.
+@overflow(wrap)
+priv fn png_split3(row: [u8], c: u64, mut out: [u8]) -> u64 {
+    // Where each output byte sits in the three vectors a block spans. 255 leaves a zero.
+    let at = [[255u8; 16]; 3]
+    for x in 0..16u64 { at[(x * 3 + c) / 16][x] = ((x * 3 + c) % 16).to_u8() }
+    let pick0 = std.simd.u8x16.from_array(at[0])
+    let pick1 = std.simd.u8x16.from_array(at[1])
+    let pick2 = std.simd.u8x16.from_array(at[2])
+    let x: u64 = 0
+    while x + 16 <= out.len() {
+        let v = std.simd.u8x16.swizzle(std.simd.u8x16.load(row, x * 3), pick0)
+            | std.simd.u8x16.swizzle(std.simd.u8x16.load(row, x * 3 + 16), pick1)
+            | std.simd.u8x16.swizzle(std.simd.u8x16.load(row, x * 3 + 32), pick2)
+        std.simd.u8x16.store(v, mut out, x)
+        x += 16
+    }
+    x
+}
+
+/// The same for RGBA, 4 at a time, and over white when `white` is set.
+@overflow(wrap)
+priv fn png_split4(row: [u8], c: u64, white: bool, mut out: [u8]) -> u64 {
+    let x: u64 = 0
+    let first = c.to_u32() * 0x01010101 + 0x0c08_0400
+    while x + 4 <= out.len() {
+        let v = std.simd.u32x4.load(row, x * 4)
+        let word = [0u8; 16]
+        std.simd.u32x4.store(v, mut word, 0)
+        let pick = first
+        if white {
+            let a = v >> 24
+            // round(n / 255), exact for every n up to 255 * 255
+            let n = ((v >> (c.to_u32() * 8)) & 255) * a + (std.simd.u32x4.splat(255) - a) * 255 + 128
+            std.simd.u32x4.store((n + (n >> 8)) >> 8, mut word, 0)
+            pick = 0x0c08_0400
+        }
+        std.bytes.store_u32_le_slice(mut out, x, pick4(word, pick))
+        x += 4
+    }
+    x
+}
+
+@overflow(wrap)
+priv fn shrinker_row(mut s: Shrinker, row: [u8]) {
+    if s.direct {
+        // Keep RGB at full resolution. Only associate alpha when filtering.
+        let width = s.width
+        if s.channels == 1 {
+            for c in 0..3u64 { std.buf.copy_from_slice(mut s.feeds[c].row.items, 0, row, 0, width) }
+        } else {
+            let done: u64 = 0
+            for c in 0..3u64 {
+                let out = s.feeds[c].row.slice_mut(0, width)
+                done = if s.channels == 3 { png_split3(row, c, mut out) } else { png_split4(row, c, s.mixed, mut out) }
+                for x in done..width {
+                    let v = row[x * s.channels + c]
+                    out[x] = if s.mixed { over(v, 255, row[x * 4 + 3].to_u32()) } else { v }
+                }
+            }
+            if s.has_alpha {
+                let out = s.feeds[3].row.slice_mut(0, width)
+                for x in png_split4(row, 3, false, mut out)..width { out[x] = row[x * 4 + 3] }
+            }
+        }
+        for i in 0..s.feeds.len() { feed_row(mut s.feeds[i]) }
+        return
+    }
+    let flat = s.flat.view_of_mut()
+    let src = if s.has_alpha && png_flatten(row, mut flat) { s.flat.view_of() } else { row }
+    let bytes = s.width * s.channels
+    if s.shrink == 1 {
+        if s.channels == 1 {
+            std.buf.copy_from_slice(mut s.feeds[0].row.items, 0, src, 0, bytes)
+            feed_row(mut s.feeds[0])
+            return
+        }
+        let small = s.small.view_of_mut()
+        if s.channels == 4 { for x in 0..small.len() { small[x] = std.bytes.load_u32_le(src, x * 4) } }
+        else {
+            let last = small.len() - 1
+            for x in 0..last { small[x] = std.bytes.load_u32_le(src, x * 3) }
+            small[last] = src[last * 3].to_u32() | (src[last * 3 + 1].to_u32() << 8) | (src[last * 3 + 2].to_u32() << 16)
+        }
+        shrinker_feed(mut s)
+        return
+    }
+    let sum = s.sum.view_of_mut()
+    let x: u64 = 0
+    while x + 16 <= bytes {
+        let wide = vp8_i16x16_to_u16x16(std.simd.i16x16.widen_u8(std.simd.u8x16.load(src, x)))
+        std.simd.u16x16.store(std.simd.u16x16.load(sum, x * 2) + wide, mut sum, x * 2)
+        x += 16
+    }
+    while x < bytes { std.bytes.store_u16_le_slice(mut sum, x * 2, std.bytes.load_u16_le(sum, x * 2) + src[x].to_u16()); x += 1 }
+    s.pending += 1
+    if s.pending == s.shrink { shrinker_flush(mut s) }
+}
+
+@overflow(wrap)
+priv fn shrinker_flush(mut s: Shrinker) {
+    if s.pending == 0 { return }
+    let sum = s.sum.view_of_mut()
+    let width = s.width
+    let across: u64 = 1
+    while across < s.shrink {
+        width = match s.channels {
+            1 => png_halve(mut sum, width, 1),
+            3 => png_halve(mut sum, width, 3),
+            _ => png_halve(mut sum, width, 4),
+        }
+        across *= 2
+    }
+    let area = (across * s.pending).to_u32()
+    s.pending = 0
+    if s.channels == 1 {
+        let out = s.feeds[0].row.slice_mut(0, width)
+        for x in 0..width { out[x] = ((std.bytes.load_u16_le(sum, x * 2).to_u32() + area / 2) / area).to_u8() }
+        feed_row(mut s.feeds[0])
+    } else {
+        let small = s.small.slice_mut(0, width)
+        if s.channels == 3 { png_pack(sum, 3, area, mut small) } else { png_pack(sum, 4, area, mut small) }
+        shrinker_feed(mut s)
+    }
+    for v in mut s.sum { v = 0 }
+}
+
+/// Passes on the pixels in `small`, as 0xAABBGGRR.
+@overflow(wrap)
+priv fn shrinker_feed(mut s: Shrinker) {
+    if s.feeds.len() > 3 {
+        for x in 0..s.small.len() { s.feeds[3].row[x] = (s.small[x] >> 24).to_u8() }
+        feed_row(mut s.feeds[3])
+    }
+    let row = s.small.view_of()
+    feed_pixels(mut s.feeds, row, 0, true)
+}
+
+/// Adds up neighbouring pixels in place and returns how many are left. An odd last one counts twice.
+/// Four sums at a time fit in a word, and with 64 pixels in a block at most, none spills into the next.
+@inline(always)
+@overflow(wrap)
+priv fn png_halve(mut sum: [u8], width: u64, channels: u64) -> u64 {
+    let size = channels * 2
+    let half = width / 2
+    if channels == 1 {
+        for i in 0..half {
+            let pair = std.bytes.load_u32_le(sum, i * 4)
+            std.bytes.store_u16_le_slice(mut sum, i * 2, ((pair & 0xffff) + (pair >> 16)).to_u16())
+        }
+    } else {
+        for i in 0..half {
+            let from = i * 2 * size
+            std.bytes.store_u64_le_slice(mut sum, i * size, std.bytes.load_u64_le(sum, from) + std.bytes.load_u64_le(sum, from + size))
+        }
+    }
+    if width % 2 == 0 { return half }
+    for c in 0..channels {
+        std.bytes.store_u16_le_slice(mut sum, half * size + c * 2, std.bytes.load_u16_le(sum, (width - 1) * size + c * 2) * 2)
+    }
+    half + 1
+}
+
+/// Divides sums over `area` pixels, rounding, into 0xAABBGGRR.
+@inline(always)
+@overflow(wrap)
+priv fn png_pack(sum: [u8], channels: u64, area: u32, mut out: [u32]) {
+    let round = (area / 2).to_u64() * 0x0001_0001_0001_0001
+    if area & (area - 1) == 0 {
+        let shift = area.trailing_zeros().to_u64()
+        for x in 0..out.len() {
+            let v = ((std.bytes.load_u64_le(sum, x * channels * 2) + round) >> shift) & 0x00ff_00ff_00ff_00ff
+            let pairs = v | (v >> 8)
+            out[x] = (pairs & 0xffff).to_u32() | ((pairs >> 16) & 0xffff_0000).to_u32()
+        }
+        return
+    }
+    for x in 0..out.len() {
+        let v: u32 = 0
+        for c in 0..channels { v |= (std.bytes.load_u16_le(sum, (x * channels + c) * 2).to_u32() + area / 2) / area << (c.to_u32() * 8) }
+        out[x] = v
+    }
+}
+
+/// Takes rows of a `w` x `h` picture with 1, 3 or 4 `channels`, one shrinker for each order's PNG files and one
+/// for its others.
+priv fn shrinkers(w: u32, h: u32, channels: u64, has_alpha: bool, orders: [jpeg.Order]) -> Vec<Shrinker> {
+    let list: Vec<Shrinker> = []
+    for order in orders {
+        for png in [true, false] {
+            let part = order.only(png)
+            if part.jobs.len() > 0 { list.push(shrinker(w, h, channels, has_alpha, png, move part)) }
+        }
+    }
+    list
+}
+
+priv fn shrinkers_row(mut list: Vec<Shrinker>, row: [u8]) { for s in mut list { shrinker_row(mut s, row) } }
+
+/// The files, once every row is in.
+priv fn shrinkers_finish(move list: Vec<Shrinker>, profile: view jpeg.Profile, mut made: jpeg.Made) {
+    for s in move list {
+        shrinker_flush(mut s)
+        let planes: Vec<jpeg.Plane> = []
+        for f in move s.feeds {
+            feed_flush(mut f)
+            planes.push(move f.plane)
+        }
+        jpeg.finish(move planes, s.order, s.direct, s.mixed || !s.direct, profile, mut made)
+    }
+}
+
+priv fn shrinker(w: u32, h: u32, channels: u64, has_alpha: bool, png: bool, move order: jpeg.Order) -> Shrinker {
+    // Averaging lets fine detail alias at the output size, so stop at twice that.
+    let margin = std.num.max<u32>(200, order.margin)
+    let (luma, chroma) = jpeg.targets(w, h, order.fit, order.orientation)
+    if png {
+        let feeds: Vec<Feed> = []
+        for _ in 0..3u32 { feeds.push(feed(w, h, luma, margin, [jpeg.FULL_RANGE], 255)) }
+        if has_alpha { feeds.push(feed(w, h, luma, margin, [jpeg.FULL_RANGE], 0)) }
+        return Shrinker {
+            order: move order,
+            direct: true, mixed: has_alpha && (luma.step_w != 1.0 || luma.step_h != 1.0),
+            feeds: move feeds, width: w.to_u64(), channels, has_alpha, shrink: 1, pending: 0,
+            sum: [], flat: [], small: [],
+        }
+    }
+    let tight = if luma.step_w < luma.step_h { luma.step_w } else { luma.step_h }
+    let shrink: u32 = 1
+    while shrink < 8 && tight * 100.0 >= (shrink * 2 * margin).to_f64() { shrink *= 2 }
+    let by = shrink.to_f64()
+    luma = jpeg.Target { step_w: luma.step_w / by, step_h: luma.step_h / by, ..luma }
+    chroma = jpeg.Target { step_w: chroma.step_w / by, step_h: chroma.step_h / by, ..chroma }
+    let sw = jpeg.ceil_div(w, shrink)
+    let sh = jpeg.ceil_div(h, shrink)
+    let feeds: Vec<Feed> = [feed(sw, sh, luma, margin, jpeg.levels_for(false, order.jobs, false), 255)]
+    if channels > 1 {
+        for _ in 0..2u32 { feeds.push(feed(sw, sh, chroma, margin, jpeg.levels_for(false, order.jobs, true), 128)) }
+        if has_alpha && shows_alpha(order.jobs) { feeds.push(feed(sw, sh, luma, margin, [jpeg.FULL_RANGE], 0)) }
+    }
+    let width = w.to_u64()
+    Shrinker {
+        order: move order, direct: false, mixed: false,
+        feeds: move feeds, width, channels, has_alpha, shrink: shrink.to_u64(), pending: 0,
+        sum: Vec.filled(if shrink > 1 { width * channels * 2 + 16 } else { 0 }, 0), flat: Vec.filled(if has_alpha { width * 4 } else { 0 }, 0),
+        small: Vec.filled<u32>(sw.to_u64(), 0),
+    }
+}
+
+/// Writes every file in `orders` from an opaque RGBA raster.
+pub fn raster_thumbnails(source: view Image, orders: [jpeg.Order], profile: view jpeg.Profile, mut made: jpeg.Made) {
+    let list = shrinkers(source.w, source.h, 4, false, orders)
+    let stride = source.w.to_u64() * 4
+    for y in 0..source.h.to_u64() { shrinkers_row(mut list, source.pixels[y * stride..(y + 1) * stride]) }
+    shrinkers_finish(move list, profile, mut made)
+}
+
+/// How much image data waits to be inflated at most.
+priv const PNG_WAITING: u64 = 65536
+
+/// Reads a PNG's image data as it arrives.
+pub struct PngReader {
+    w: u32,
+    h: u32,
+    layout: PngLayout,
+    colors: [u32; 256],
+    /// Bytes go to the shrinkers as they are, and not through RGBA.
+    plain: bool,
+    lines: PngLines,
+    list: Vec<Shrinker>,
+    /// The seven passes of an interlaced file go here first.
+    interlaced: bool,
+    pixels: Vec<u8>,
+    /// One row as RGBA.
+    wide: Vec<u8>,
+    /// The pass being read, or 7 once every row is in, and its next row.
+    pass: u64,
+    y: u64,
+    /// Image data without its chunks, as far as it is needed.
+    waiting: Vec<u8>,
+    held: u64,
+    /// What is left of the chunk being taken in and its checksum so far, or nothing between chunks.
+    left: Option<u64>,
+    crc: u32,
+    checks: CrcTables,
+}
+
+/// Reads everything in a PNG file but its image data, which can be cut from `data` as long as one empty chunk stays in
+/// its place. Returns where that data starts and ends too. JPEG output is on white where the file is transparent.
+/// 16-bit samples are cut to 8. An animated PNG gives its still image. Margins have no effect here.
+pub fn png_reader(data: [u8], caps: Caps, orders: [jpeg.Order]) -> (PngReader, u64, u64) fails { Error } {
+    let source = png_source(data, Caps { max_chunks: data.len(), ..caps })?
+    let .Png(frame) = source.raster else { fail Error.Unsupported }
+    let w = source.header.w
+    let h = source.header.h
+    let has_alpha = source.header.has_alpha
+    let interlaced = frame.interlace == 1
+    if w > PNG_MAX_SIDE || h > PNG_MAX_SIDE || (interlaced && w.to_u64() * h.to_u64() > WHOLE_PIXELS) { fail Error.PixelLimit { w, h } }
+    let depth = frame.depth.to_u32()
+    let color = frame.color
+    let sample_mask = (1u32 << depth) - 1
+    let transparent_gray: Option<u32> = .None
+    let transparent_rgb: Option<[u32; 3]> = .None
+    // PNG 3 §13.1: indices outside PLTE display as opaque black, even with tRNS.
+    let colors = [rgba_word(0, 0, 0, 255); 256]
+    if color == 3 && frame.palette is .Some(palette) {
+        for i in 0..palette.len / 3 {
+            let at = palette.payload + i * 3
+            let alpha = if frame.transparency is .Some(key) && i < key.len { data[key.payload + i] } else { 255 }
+            colors[i] = rgba_word(data[at], data[at + 1], data[at + 2], alpha)
+        }
+    }
+    if frame.transparency is .Some(key) {
+        let at = key.payload
+        if color == 0 { transparent_gray = .Some(be16(data, at) & sample_mask) }
+        if color == 2 { transparent_rgb = .Some([be16(data, at) & sample_mask, be16(data, at + 2) & sample_mask, be16(data, at + 4) & sample_mask]) }
+    }
+    let samples = source.header.channels.to_u32()
+    let layout = PngLayout { depth, color, channels: samples, transparent_gray, transparent_rgb }
+    let bpp = std.num.max<u64>(1, (samples * depth / 8).to_u64())
+    let plain = !interlaced && depth == 8 && (color == 6 || ((color == 0 || color == 2) && !has_alpha))
+    let width = w.to_u64()
+    let end = png_run(data, frame.idat)?
+    let r = PngReader {
+        w, h, layout, colors, plain, interlaced,
+        lines: PngLines { stream: png.inflater(), rows: [], filled: 0, stride: 0, bpp },
+        list: shrinkers(w, h, if plain { samples.to_u64() } else { 4 }, has_alpha, orders),
+        pixels: Vec.filled(if interlaced { width * h.to_u64() * 4 } else { 0 }, 0),
+        wide: Vec.filled(if plain || interlaced { 0 } else { width * 4 }, 0),
+        pass: 0, y: 0, waiting: Vec.filled(PNG_WAITING, 0), held: 0, left: .None, crc: 0, checks: crc_tables(),
+    }
+    if interlaced { png_begin_pass(mut r) } else { png_begin(mut r.lines, png_row_bytes(w, samples, depth), bpp) }
+    (move r, frame.idat.payload - 8, end)
+}
+
+/// Starts on pass `r.pass`, or the first one after it with any pixels.
+priv fn png_begin_pass(mut r: PngReader) {
+    r.y = 0
+    while r.pass < 7 {
+        let pass = ADAM7[r.pass]
+        let (w, h) = pass_size(r.w, r.h, pass.x0, pass.y0, pass.dx, pass.dy)
+        if w > 0 && h > 0 {
+            png_begin(mut r.lines, png_row_bytes(w, r.layout.channels, r.layout.depth), r.lines.bpp)
+            return
+        }
+        r.pass += 1
+    }
+}
+
+/// Reads all the rows it can from the image data that waits. `ended` says that no more will come.
+priv fn png_rows(mut r: PngReader, ended: bool) fails { Error } {
+    while r.pass < 7 {
+        let pass = ADAM7[r.pass]
+        let (w, h) = if r.interlaced { pass_size(r.w, r.h, pass.x0, pass.y0, pass.dx, pass.dy) } else { (r.w, r.h) }
+        let count = std.num.min<u64>(PNG_BATCH, h.to_u64() - r.y)
+        if !png_next(mut r.lines, r.waiting.view_of()[0..r.held], ended, count)? { break }
+        for i in 0..count {
+            let at = r.lines.stride * (i + 1)
+            let row = r.lines.rows[at + 1..at + r.lines.stride]
+            if r.interlaced {
+                let to = (pass.y0.to_u64() + (r.y + i) * pass.dy.to_u64()) * r.w.to_u64() + pass.x0.to_u64()
+                let raster = r.pixels.view_of_mut()
+                png_emit_row(row, w, r.layout, r.colors, mut raster, to * 4, pass.dx.to_u64() * 4)?
+            } else if r.plain { shrinkers_row(mut r.list, row) }
+            else {
+                let rgba = r.wide.view_of_mut()
+                png_emit_row(row, w, r.layout, r.colors, mut rgba, 0, 4)?
+                shrinkers_row(mut r.list, r.wide)
+            }
+        }
+        r.y += count
+        if r.y < h.to_u64() { continue }
+        if r.interlaced {
+            r.pass += 1
+            png_begin_pass(mut r)
+        } else { r.pass = 7 }
+    }
+    let used = r.lines.stream.forget()
+    r.waiting.copy_within(0, used, r.held - used)
+    r.held -= used
+}
+
+/// Takes in the next bytes of the image data's chunks, and returns how many. The next call goes on after those: a
+/// chunk's length and name, or its checksum, are only taken whole.
+pub fn PngReader.feed(mut r: PngReader, data: [u8]) -> u64 fails { Error } {
+    let at: u64 = 0
+    while true {
+        let have = data.len() - at
+        let .Some(left) = r.left else {
+            if have < 8 { break }
+            if !data[at + 4..at + 8].eq(b"IDAT") { fail Error.Malformed }
+            r.left = .Some(be32(data, at).to_u64())
+            r.crc = crc32_from(r.checks, 0, data[at + 4..at + 8])
+            at += 8
+            continue
+        }
+        if left == 0 {
+            if have < 4 { break }
+            if be32(data, at) != r.crc { fail Error.Malformed }
+            r.left = .None
+            at += 4
+            continue
+        }
+        if have == 0 { break }
+        let n = std.num.min<u64>(left, have)
+        // Data after the last row only has its checksum checked.
+        if r.pass < 7 {
+            if r.held == PNG_WAITING { png_rows(mut r, false)? }
+            n = std.num.min<u64>(n, PNG_WAITING - r.held)
+            std.buf.copy_from_slice(mut r.waiting.items, r.held, data, at, n)
+            r.held += n
+        }
+        r.crc = crc32_from(r.checks, r.crc, data[at..at + n])
+        r.left = .Some(left - n)
+        at += n
+    }
+    at
+}
+
+/// Turns one row of 4:2:0 samples into RGB, from column `left`. `pairs` has two colours for every two columns, and `out`
+/// a byte to spare. `factors` are in 16.16 but the first: what is taken off brightness and what it is multiplied by, the
+/// second colour's share of red, the first and second's of green, and the first's of blue.
+@overflow(wrap)
+priv fn samples_row(luma: [u8], pairs: [u8], left: u64, factors: [i32; 6], width: u64, mut out: [u8]) {
+    let (base, light, red) = (factors[0], factors[1], factors[2])
+    let (green1, green2, blue) = (factors[3], factors[4], factors[5])
+    let x: u64 = 0
+    // Pairs start on an even column.
+    while x < width {
+        let at = left + x
+        if at % 2 == 0 && x + 4 <= width {
+            let l = std.bytes.load_u32_le(luma, at)
+            let p = std.bytes.load_u32_le(pairs, at)
+            let y = std.simd.i32x4.from_array([(l & 255).to_i32(), (l >> 8 & 255).to_i32(), (l >> 16 & 255).to_i32(), (l >> 24).to_i32()])
+            let (u0, v0, u1, v1) = ((p & 255).to_i32(), (p >> 8 & 255).to_i32(), (p >> 16 & 255).to_i32(), (p >> 24).to_i32())
+            let u = std.simd.i32x4.from_array([u0, u0, u1, u1]) - std.simd.i32x4.splat(128)
+            let v = std.simd.i32x4.from_array([v0, v0, v1, v1]) - std.simd.i32x4.splat(128)
+            let bright = (y - std.simd.i32x4.splat(base)) * std.simd.i32x4.splat(light) + std.simd.i32x4.splat(32768)
+            let r = std.simd.i32x4.clamp((bright + v * std.simd.i32x4.splat(red)) >> 16, 0, 255)
+            let g = std.simd.i32x4.clamp((bright - u * std.simd.i32x4.splat(green1) - v * std.simd.i32x4.splat(green2)) >> 16, 0, 255)
+            let b = std.simd.i32x4.clamp((bright + u * std.simd.i32x4.splat(blue)) >> 16, 0, 255)
+            let rgb = std.simd.i32x4.to_array(r | (g << 8) | (b << 16))
+            for i in 0..4u64 { std.bytes.store_u32_le_slice(mut out, (x + i) * 3, rgb[i].to_u32()) }
+            x += 4
+            continue
+        }
+        let bright = (luma[at].to_i32() - base) * light + 32768
+        let u = pairs[at / 2 * 2].to_i32() - 128
+        let v = pairs[at / 2 * 2 + 1].to_i32() - 128
+        out[x * 3] = std.num.clamp<i32>((bright + v * red) >> 16, 0, 255).to_u8()
+        out[x * 3 + 1] = std.num.clamp<i32>((bright - u * green1 - v * green2) >> 16, 0, 255).to_u8()
+        out[x * 3 + 2] = std.num.clamp<i32>((bright + u * blue) >> 16, 0, 255).to_u8()
+        x += 1
+    }
+}
+
+/// Takes the next `rows` rows as 4:2:0 samples, in place of image data in an RGB file. They start at row `top` and column
+/// `left` of `luma` and `pairs`, whose rows are `stride` bytes apart.
+pub fn PngReader.samples(mut r: PngReader, luma: [u8], pairs: [u8], stride: u64, left: u64, top: u64, rows: u64, factors: [i32; 6]) fails { Error } {
+    let width = r.w.to_u64()
+    let last = top + rows
+    if !r.plain || r.layout.channels != 3 || r.held > 0 || rows == 0 || rows > r.h.to_u64() - r.y { fail Error.Malformed }
+    if stride % 2 != 0 || left + width > stride || last * stride > luma.len() || (last + 1) / 2 * stride > pairs.len() { fail Error.Malformed }
+    let rgb = Vec.filled<u8>(width * 3 + 1, 0)
+    for y in top..last {
+        let out = rgb.view_of_mut()
+        samples_row(luma[y * stride..(y + 1) * stride], pairs[y / 2 * stride..(y / 2 + 1) * stride], left, factors, width, mut out)
+        shrinkers_row(mut r.list, rgb[0..width * 3])
+    }
+    r.y += rows
+    if r.y == r.h.to_u64() { r.pass = 7 }
+}
+
+/// Reads the last rows and writes every file, once all the image data is in.
+pub fn PngReader.finish(move r: PngReader, profile: view jpeg.Profile, mut made: jpeg.Made) fails { Error } {
+    if r.left.is_some() { fail Error.Malformed }
+    png_rows(mut r, true)?
+    if r.interlaced {
+        let stride = r.w.to_u64() * 4
+        for y in 0..r.h.to_u64() { shrinkers_row(mut r.list, r.pixels[y * stride..(y + 1) * stride]) }
+    }
+    shrinkers_finish(move r.list, profile, mut made)
+}
+
+/// Writes every file in `orders` from a whole PNG file, inflated once.
+pub fn png_thumbnails(data: [u8], caps: Caps, orders: [jpeg.Order], profile: view jpeg.Profile, mut made: jpeg.Made) fails { Error } {
+    let (reader, start, end) = png_reader(data, caps, orders)?
+    let _ = reader.feed(data[start..end])?
+    reader.finish(profile, mut made)?
+}

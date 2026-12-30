@@ -1,0 +1,8 @@
+# Micrograph — search & AI agent crawlers welcome
+# LLM-friendly index: https://micrograph.dev/llms.txt
+# Complete docs in one file: https://micrograph.dev/llms-full.txt
+
+User-agent: *
+Allow: /
+
+Sitemap: https://micrograph.dev/sitemap-index.xml

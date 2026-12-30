@@ -1,0 +1,202 @@
+import { readBody } from './body.mjs';
+import { acceptsWebp, checkWidths, readOptions, variantKey } from '@micrograph/core/internal/address';
+
+const MAX_BYTES = 25 * 1024 * 1024;
+const YEAR = 365 * 24 * 60 * 60;
+const ORIGINAL = 'x-original-name'; // asks `cached` for an original, and never comes from a visitor
+const RESIZE_HEADERS = ['server-timing', 'x-original-cache', 'x-engine', 'x-wasm-mb']; // about one resize, so left out of cached results
+
+/**
+ * GET /img/<name>?width=800&format=webp: an image from an R2 bucket, resized, for use as an <img> src.
+ * It needs no key, because it can only read that bucket. A replaced image can take `maxAge` seconds to show, unless its
+ * addresses get a new version, as in &v=2. With `signingKeyBinding`, only addresses signed with it work.
+ * Originals are cached too, so another size of the same image skips the bucket.
+ * `cached` does the resizing. Export it from the Worker with caching on and name that export in `entrypoint`, and
+ * Cloudflare's locations then share results, and simultaneous requests for a new one wait for a single resize.
+ */
+export function createImages(resize, options = {}) {
+  // Left alone, these would let unsigned addresses work.
+  for (const name of ['secret', 'signingKey']) {
+    if (name in options) throw new TypeError(`${name} is not a setting here: use signingKeyBinding, the name of the Worker secret that holds the key`);
+  }
+  const {
+    bucket = 'IMAGES', limiter = 'IMAGE_LIMITER', path = '/img', host, maxAge = 24 * 60 * 60, widths: askedWidths, signingKeyBinding, entrypoint,
+  } = options;
+  if (signingKeyBinding !== undefined && !(typeof signingKeyBinding === 'string' && signingKeyBinding)) {
+    throw new TypeError('signingKeyBinding must be the name of a Worker secret');
+  }
+  const widths = checkWidths(askedWidths);
+  const base = path.replace(/\/+$/, '') + '/';
+  return { fetch, cached: { fetch: produce } };
+
+  async function fetch(request, env, ctx) {
+    const asked = await read(request, env);
+    if (asked instanceof Response) return asked;
+    const shared = entrypoint && ctx.exports?.[entrypoint];
+    let response, hit;
+    if (shared) {
+      response = await shared.fetch(sharedRequest(request), { cf: { cacheKey: asked.key } });
+      hit = response.headers.get('cf-cache-status') === 'HIT';
+    } else {
+      response = await caches.default.match(asked.key);
+      hit = !!response;
+      if (!hit) {
+        response = await make(asked, request, env, ctx);
+        if (response.ok) ctx.waitUntil(caches.default.put(asked.key, response.clone()));
+      }
+    }
+    if (!response.ok) return response;
+    response = new Response(request.method === 'HEAD' ? null : response.body, response);
+    // Added after caching, where each format already has its own key.
+    response.headers.set('x-result-cache', hit ? 'HIT' : 'MISS');
+    if (hit) for (const name of RESIZE_HEADERS) response.headers.delete(name);
+    if (request.cf?.colo) response.headers.set('x-edge', request.cf.colo);
+    if (asked.negotiated) response.headers.set('vary', 'Accept');
+    return response;
+  }
+
+  async function produce(request, env, ctx) {
+    if (request.headers.has(ORIGINAL)) return fromBucket(decodeURIComponent(request.headers.get(ORIGINAL)), env);
+    const asked = await read(request, env);
+    const response = asked instanceof Response ? asked : await make(asked, request, env, ctx);
+    if (!response.ok) response.headers.set('cache-control', 'no-store');
+    return response;
+  }
+
+  // What the address asks for, or a response that says what is wrong with it.
+  async function read(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith(base)) return new Response('Not found', { status: 404 });
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Use GET', { status: 405 });
+    if (!env[bucket]) return new Response(`No R2 bucket is bound as ${bucket}`, { status: 500 });
+    // Without its value every address would work, so a missing secret stops them all.
+    // It doesn't repeat the name, in case that is the key itself.
+    if (signingKeyBinding && !env[signingKeyBinding]) return new Response('No Worker secret has the name in signingKeyBinding', { status: 500 });
+    // Cloudflare's cache does nothing on workers.dev, so every view there would be a new resize.
+    if (host && url.hostname.endsWith('.workers.dev')) {
+      url.hostname = host;
+      return Response.redirect(url.href, 301);
+    }
+    if (signingKeyBinding && !await isSigned(url, env[signingKeyBinding])) return new Response('Bad signature', { status: 403 });
+    let name;
+    try {
+      name = decodeURIComponent(url.pathname.slice(base.length));
+    } catch {
+      return new Response('Bad image name', { status: 400 });
+    }
+    const options = readOptions(url.searchParams, { widths, auto: true });
+    if (!options) return new Response('Bad size, dpr, quality, format, fit or position', { status: 400 });
+    const version = url.searchParams.get('v') ?? '';
+    if (version.length > 100) return new Response('The version is too long', { status: 400 });
+    const negotiated = options.format === 'auto';
+    if (negotiated && acceptsWebp(request.headers.get('accept'))) options.format = 'webp';
+
+    // Built from what the options mean, so extra parameters or another order can't force a new resize.
+    const variant = variantKey(options);
+    if (version) variant.set('v', version);
+    const address = `${url.origin}${base}${encodeURIComponent(name)}`;
+    // An original is kept under its version, so that a new version reads the new image.
+    const originalKey = `${address}?original${version && '&v=' + encodeURIComponent(version)}`;
+    return { name, options, version, negotiated, key: `${address}?${variant}`, originalKey };
+  }
+
+  // The original's bytes and when they left the bucket, or a response that says why there are none.
+  async function load({ name, originalKey }, env, ctx, again) {
+    const shared = entrypoint && ctx.exports?.[entrypoint];
+    let response, hit;
+    if (again) {
+      response = await fromBucket(name, env);
+    } else if (shared) {
+      response = await shared.fetch(new Request(originalKey, { headers: { [ORIGINAL]: encodeURIComponent(name) } }), { cf: { cacheKey: originalKey } });
+      hit = response.headers.get('cf-cache-status') === 'HIT';
+    } else {
+      response = await caches.default.match(originalKey);
+      hit = !!response;
+      response ??= await fromBucket(name, env);
+    }
+    if (!response.ok) return new Response(response.body, { status: response.status });
+    const { headers } = response;
+    const input = await readBody(response.body, MAX_BYTES, Number(headers.get('x-size')));
+    if (input === null) return new Response('Too large', { status: 413 });
+    if (!shared && !hit && !again) ctx.waitUntil(caches.default.put(originalKey, new Response(input, { headers })));
+    return { input, hit, readAt: Number(headers.get('x-read-at')) };
+  }
+
+  async function fromBucket(name, env) {
+    const refuse = (text, status) => new Response(text, { status, headers: { 'cache-control': 'no-store' } });
+    const stored = name && await env[bucket].get(name);
+    if (!stored) return refuse('No such image', 404);
+    if (stored.size > MAX_BYTES) {
+      await stored.body.cancel();
+      return refuse('Too large', 413);
+    }
+    return new Response(stored.body, {
+      headers: { 'cache-control': `public, max-age=${maxAge}`, 'x-size': String(stored.size), 'x-read-at': String(Date.now()) },
+    });
+  }
+
+  async function make(asked, request, env, ctx) {
+    if (env[limiter]) {
+      const { success } = await env[limiter].limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' });
+      if (!success) return new Response('Too many new sizes. Wait a minute and try again.', { status: 429 });
+    }
+    return convert(asked, env, ctx);
+  }
+
+  async function convert(asked, env, ctx, again = false) {
+    const options = { ...asked.options };
+    const began = Date.now();
+    const original = await load(asked, env, ctx, again);
+    if (original instanceof Response) return original;
+    const { input, hit, readAt } = original;
+    const loadMs = Date.now() - began;
+    // Counted from when the original was read, so that a replaced image never takes longer than `maxAge` to show.
+    const fresh = Math.max(0, maxAge - Math.floor((Date.now() - readAt) / 1000));
+    try {
+      let inspected;
+      // The best format for a browser without WebP depends on the image, so it is chosen only now.
+      if (options.format === 'auto') {
+        inspected = await resize(input, undefined, 'inspect');
+        options.format = inspected.result.hasAlpha ? 'png' : 'jpeg';
+      }
+      const { result, reused, memory } = await resize(input, options);
+      const headers = {
+        'x-input-bytes': String(input.length),
+        'content-type': `image/${options.format}`,
+        // A new version has a new address, so this one never changes.
+        'cache-control': asked.version && maxAge ? `public, max-age=${YEAR}, immutable` : `public, max-age=${fresh}`,
+        'access-control-allow-origin': '*', // lets other sites draw it on a canvas
+        'server-timing': 'image;dur=' + loadMs,
+        'x-original-cache': hit ? 'HIT' : 'MISS',
+      };
+      if (reused !== undefined) headers['x-engine'] = reused && inspected?.reused !== false ? 'WARM' : 'COLD';
+      if (memory !== undefined) headers['x-wasm-mb'] = String(memory);
+      return new Response(result, { headers });
+    } catch (e) {
+      // The kept original may be a broken upload that has been replaced since.
+      if (hit) return convert(asked, env, ctx, true);
+      return new Response(e.message, { status: 422 });
+    }
+  }
+}
+
+// Always a GET, so that a HEAD can't leave an empty result behind, with only the headers that `cached` reads.
+// Others, such as Authorization, would turn the cache off.
+function sharedRequest(request) {
+  const headers = new Headers();
+  for (const name of ['accept', 'cf-connecting-ip']) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return new Request(request.url, { headers });
+}
+
+// signedUrls puts s last, over everything between the host and itself.
+async function isSigned({ pathname, search }, secret) {
+  const [, query, signature] = search.match(/^(.*)&s=([\w-]{43})$/) ?? [];
+  if (!signature) return false;
+  const encode = text => new TextEncoder().encode(text);
+  const key = await crypto.subtle.importKey('raw', encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const bytes = Uint8Array.from(atob(signature.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+  return crypto.subtle.verify('HMAC', key, bytes, encode(pathname + query));
+}

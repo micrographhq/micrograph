@@ -1,0 +1,52 @@
+namespace image
+
+// The checksum of PNG chunks. Blood's own tables for it are 20 KB of WebAssembly that no compression makes smaller,
+// so there they are worked out when needed, which takes a few microseconds. Native builds use the processor's own.
+
+priv const CRC_IN_WASM: bool = std.os.target() == .Wasm
+
+/// What each byte does to the checksum, by how many bytes come after it in the same step.
+@derive(Copy)
+priv struct CrcTables { by: [[u32; 256]; 16] }
+
+@overflow(wrap)
+priv fn crc_tables() -> CrcTables {
+    let t = CrcTables { by: [[0; 256]; 16] }
+    if !CRC_IN_WASM { return t }
+    for i in 0..256u32 {
+        let c = i
+        for _ in 0..8u32 { c = (c >> 1) ^ ((0 - (c & 1)) & 0xedb8_8320) }
+        t.by[0][i] = c
+    }
+    for n in 1..16u64 {
+        for i in 0..256u64 {
+            let c = t.by[n - 1][i]
+            t.by[n][i] = (c >> 8) ^ t.by[0][c & 255]
+        }
+    }
+    t
+}
+
+/// The checksum of what `crc` is for, followed by `data`.
+@overflow(wrap)
+priv fn crc32_from(t: view CrcTables, crc: u32, data: [u8]) -> u32 {
+    if !CRC_IN_WASM { return std.hash.crc32_from(crc, data) }
+    let c = ~crc
+    let at: u64 = 0
+    while at + 16 <= data.len() {
+        let a = std.bytes.load_u32_le(data, at) ^ c
+        c = crc_word(t, a, 12) ^ crc_word(t, std.bytes.load_u32_le(data, at + 4), 8)
+            ^ crc_word(t, std.bytes.load_u32_le(data, at + 8), 4) ^ crc_word(t, std.bytes.load_u32_le(data, at + 12), 0)
+        at += 16
+    }
+    for b in data[at..data.len()] { c = (c >> 8) ^ t.by[0][(c ^ b.to_u32()) & 255] }
+    ~c
+}
+
+/// What four bytes do, with `after` more in the step.
+@inline(always)
+priv fn crc_word(t: view CrcTables, v: u32, after: u64) -> u32 {
+    t.by[after + 3][v & 255] ^ t.by[after + 2][(v >> 8) & 255] ^ t.by[after + 1][(v >> 16) & 255] ^ t.by[after][v >> 24]
+}
+
+pub fn crc32(data: [u8]) -> u32 { crc32_from(crc_tables(), 0, data) }

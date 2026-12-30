@@ -1,0 +1,7 @@
+/// The blood smear behind the Worker's test page, exported to WebAssembly.
+Package {
+    name: "cells"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["cells_*"] }
+}

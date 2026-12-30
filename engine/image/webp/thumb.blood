@@ -1,0 +1,484 @@
+namespace image
+
+// WebP to a thumbnail. Lossy files are video-range YCbCr 4:2:0 already, so rows go from the
+// decoder's rolling strip to the JPEG resampler and no full-size raster exists. Lossless files
+// and alpha channels refer back to any earlier pixel, so those are decoded whole first.
+
+/// Lossless rasters and alpha planes need four bytes a pixel while they decode.
+priv const WHOLE_PIXELS: u64 = DEFAULT_MAX_PIXELS
+
+/// Shrinking by this much averages block edges away, and the loop filter then changes nothing that
+/// can be measured against the original (within 0.4 dB either way) for a fifth of the time.
+priv const DEBLOCK_BELOW: f64 = 3.0
+
+/// One output plane behind a box filter, which stands in for the JPEG path's scaled transform.
+priv struct Feed {
+    plane: jpeg.Plane,
+    /// The row for the plane to take next.
+    ready: Vec<u8>,
+    shrink: u64,
+    pending: u64,
+    sum: Vec<u16>,
+    /// The current canvas row, `width` samples and then padding.
+    row: Vec<u8>,
+    width: u64,
+    /// This plane's sample value for white.
+    white: u8,
+}
+
+priv fn feed(w: u32, h: u32, target: jpeg.Target, margin: u32, levels: [jpeg.Levels], white: u8) -> Feed {
+    let blocks = jpeg.ceil_div(w, 8)
+    let plane = jpeg.plane(w, h, blocks, target, margin, levels)
+    let padded = (w.to_u64() + 15) / 16 * 16
+    let shrink = 8 / plane.n
+    let ready: Vec<u8> = Vec.filled(plane.stride, 0)
+    Feed {
+        plane: move plane, ready: move ready, shrink, pending: 0, sum: Vec.filled<u16>(if shrink > 1 { padded } else { 0 }, 0),
+        row: Vec.filled(padded, white), width: w.to_u64(), white,
+    }
+}
+
+/// Takes `row` as the next canvas row.
+@overflow(wrap)
+priv fn feed_row(mut f: Feed) {
+    let padded = f.row.len()
+    let edge = f.row[f.width - 1]
+    for x in f.width..padded { f.row[x] = edge }
+    if f.shrink == 1 {
+        std.buf.copy_from_slice(mut f.ready.items, 0, f.row.view_of(), 0, padded)
+        jpeg.push_rows(mut f.plane, f.ready, 1)
+        return
+    }
+    let row = f.row.view_of()
+    let sum = f.sum.view_of_mut()
+    let x: u64 = 0
+    while x + 16 <= padded {
+        let wide = std.simd.i16x16.widen_u8(std.simd.u8x16.load(row, x))
+        std.simd.u16x16.store_slice(std.simd.u16x16.load_slice(sum, x) + vp8_i16x16_to_u16x16(wide), mut sum, x)
+        x += 16
+    }
+    f.pending += 1
+    if f.pending == f.shrink { feed_flush(mut f) }
+}
+
+/// Averages `n` columns, 2, 4 or 8, at a time of sums over `rows` rows. The sum is written out, because a loop
+/// here is not unrolled when building for size.
+@inline(always)
+@overflow(wrap)
+priv fn feed_average(sum: [u16], n: u64, rows: u64, mut out: [u8]) {
+    let area = (n * rows).to_u32()
+    for x in 0..out.len() {
+        let at = x * n
+        let total = area / 2 + sum[at].to_u32() + sum[at + 1].to_u32()
+        if n >= 4 { total += sum[at + 2].to_u32() + sum[at + 3].to_u32() }
+        if n == 8 { total += sum[at + 4].to_u32() + sum[at + 5].to_u32() + sum[at + 6].to_u32() + sum[at + 7].to_u32() }
+        out[x] = (total / area).to_u8()
+    }
+}
+
+/// Averages the rows held so far into one row for the resampler.
+@overflow(wrap)
+priv fn feed_flush(mut f: Feed) {
+    if f.pending == 0 { return }
+    let n = f.shrink
+    let sum = f.sum.view_of_mut()
+    let out = f.ready.slice_mut(0, f.plane.in_w)
+    if f.pending != n { feed_average(sum, n, f.pending, mut out) }
+    // Known counts leave no loop over them and no division.
+    else if n == 2 { feed_average(sum, 2, 2, mut out) }
+    else if n == 4 { feed_average(sum, 4, 4, mut out) }
+    else { feed_average(sum, 8, 8, mut out) }
+    for s in mut sum { s = 0 }
+    f.pending = 0
+    jpeg.push_rows(mut f.plane, f.ready, 1)
+}
+
+/// `count` rows of canvas outside the frame.
+priv fn feed_blank(mut f: Feed, count: u64) {
+    if count == 0 { return }
+    for v in mut f.row { v = f.white }
+    for _ in 0..count { feed_row(mut f) }
+}
+
+/// round(`v` over `under` at `alpha`)
+@inline(always)
+@overflow(wrap)
+priv fn over(v: u8, under: u8, alpha: u32) -> u8 {
+    ((v.to_u32() * alpha + under.to_u32() * (255 - alpha) + 127) / 255).to_u8()
+}
+
+@inline(always)
+priv fn on_white(v: u32, alpha: u32) -> u32 { over((v & 255).to_u8(), 255, alpha).to_u32() }
+
+/// Rows `from..to` of a decoded plane, whose first one starts at `at`. `sub` is 1 for luma and
+/// 2 for chroma. `alpha` has one byte per luma sample, or is empty.
+@overflow(wrap)
+priv fn feed_decoded(mut f: Feed, src: [u8], at: u64, stride: u64, from: u64, to: u64, frame: WebpFrame, sub: u64, alpha: [u8]) {
+    let fw = frame.w.to_u64()
+    let fh = frame.h.to_u64()
+    let width = (fw + sub - 1) / sub
+    let left = frame.left.to_u64() / sub
+    for y in from..to {
+        let start = at + (y - from) * stride
+        let row = src[start..start + width]
+        std.buf.copy_from_slice(mut f.row.items, left, row, 0, width)
+        if alpha.len() != 0 {
+            let a0 = y * sub * fw
+            let a1 = if sub == 2 && y * 2 + 1 < fh { a0 + fw } else { a0 }
+            for x in 0..width {
+                let x0 = x * sub
+                let x1 = if x0 + sub - 1 < fw { x0 + sub - 1 } else { x0 }
+                let a = (alpha[a0 + x0].to_u32() + alpha[a0 + x1].to_u32() + alpha[a1 + x0].to_u32() + alpha[a1 + x1].to_u32() + 2) >> 2
+                if a != 255 { f.row[left + x] = over(row[x], f.white, a) }
+            }
+        }
+        feed_row(mut f)
+    }
+}
+
+/// The planes for one order's files.
+priv struct FeedSet {
+    order: jpeg.Order,
+    feeds: Vec<Feed>,
+    /// Whether a lossy file's loop filter runs first.
+    deblock: bool,
+}
+
+/// Feeds luma rows `from[0]..to[0]` and chroma rows `from[1]..to[1]` of the strip around macroblock row `row`.
+@overflow(wrap)
+priv fn feed_strip(mut feeds: Vec<Feed>, dec: view Vp8Decoder, row: u64, from: [u64; 2], to: [u64; 2], frame: WebpFrame, alpha: [u8]) {
+    let ys = dec.y_stride.to_u64()
+    let cs = dec.c_stride.to_u64()
+    let at = (from[1] + 8 - row * 8) * cs
+    feed_decoded(mut feeds[0], dec.y, (from[0] + 8 - row * 16) * ys, ys, from[0], to[0], frame, 1, alpha)
+    feed_decoded(mut feeds[1], dec.cb, at, cs, from[1], to[1], frame, 2, alpha)
+    feed_decoded(mut feeds[2], dec.cr, at, cs, from[1], to[1], frame, 2, alpha)
+}
+
+/// `vp8_decode_frame_body`'s rolling strip, with the finished rows going to `sets`. The file's loop filter only
+/// touches finished rows: prediction never reads its output. Sets that do without take each row before it runs.
+@overflow(wrap)
+priv fn vp8_feed(data: [u8], frame: WebpFrame, alpha: [u8], mut sets: Vec<FeedSet>) fails { Error } {
+    let first_partition = le24(data, 0) >> 5
+    let dec = vp8_decode_init_headers(data, frame.w, frame.h, first_partition)?
+    dec.y_stride = dec.mbw * 16
+    dec.c_stride = dec.mbw * 8
+    let ys = dec.y_stride.to_u64()
+    let cs = dec.c_stride.to_u64()
+    for _ in 0..dec.mbw { dec.up_mb.push(Vp8Mb { pred: [0; 4], nz_mask: 0, nz_y16: 0 }) }
+    let fp_data = data[10..10 + first_partition.to_u64()]
+    let fp_fast = vp8_partition_to_fast(dec.fp)
+    let filtered = (for set in sets { if set.deblock { break true } } else { false }) && dec.filter_header.level != 0
+    // Eight finished rows, then the sixteen luma or eight chroma rows being decoded.
+    dec.y = Vec.filled(ys * 24, 0u8)
+    dec.cb = Vec.filled(cs * 16 + 8, 0u8)
+    dec.cr = Vec.filled(cs * 16 + 8, 0u8)
+    dec.per_mb_filter = Vec.filled(dec.mbw.to_u64(), Vp8FilterParam { level: 0, ilevel: 0, hlevel: 0, inner: false })
+    let top_y: Vec<u8> = Vec.filled(ys, 0u8)
+    let top_cb: Vec<u8> = Vec.filled(cs, 0u8)
+    let top_cr: Vec<u8> = Vec.filled(cs, 0u8)
+    let y_done: u64 = 0
+    let c_done: u64 = 0
+    for mby in 0..dec.mbh {
+        dec.left_mb = Vp8Mb { pred: [0; 4], nz_mask: 0, nz_y16: 0 }
+        let part = mby & (dec.n_op - 1)
+        let part_at = dec.part_start[part]
+        let token_data = data[part_at..part_at + dec.part_len[part]]
+        let tok = vp8_load_tok_fast(part, mut dec)
+        let has_top = mby > 0
+        for mbx in 0..dec.mbw {
+            vp8_prepare_ybr_top(mbx, has_top, top_y.view_of(), top_cb.view_of(), top_cr.view_of(), mut dec)
+            let skip = vp8_reconstruct_mb_body(token_data, mut tok, fp_data, mut fp_fast, mbx, mby, mut dec)?
+            vp8_store_macroblock_at(8 * ys + mbx.to_u64() * 16, 8 * cs + mbx.to_u64() * 8, mut dec)
+            let index = dec.segment * 2 + if dec.use_pred_y16 { 0 } else { 1 }
+            dec.per_mb_filter[mbx.to_u64()] = Vp8FilterParam { inner: dec.filter_params[index].inner || !skip, ..dec.filter_params[index] }
+        }
+        vp8_save_tok_fast(part, tok, mut dec)
+        // Prediction reads unfiltered rows, so keep them before filtering.
+        std.buf.copy_from_slice(mut top_y.items, 0, dec.y.view_of(), 23 * ys, ys)
+        std.buf.copy_from_slice(mut top_cb.items, 0, dec.cb.view_of(), 15 * cs, cs)
+        std.buf.copy_from_slice(mut top_cr.items, 0, dec.cr.view_of(), 15 * cs, cs)
+        let row = mby.to_u64()
+        let last = mby + 1 == dec.mbh
+        let fh = frame.h.to_u64()
+        for set in mut sets {
+            if set.deblock { continue }
+            let from = [row * 16, row * 8]
+            let to = if last { [fh, (fh + 1) / 2] } else { [row * 16 + 16, row * 8 + 8] }
+            feed_strip(mut set.feeds, dec, row, from, to, frame, alpha)
+        }
+        if filtered && dec.filter_header.simple { vp8_simple_filter_strip(mut dec, 8 * ys, has_top) }
+        else if filtered { vp8_normal_filter_strip(mut dec, 8 * ys, 8 * cs, has_top) }
+        // The next row's filter still changes the last three rows of this one.
+        let y_to = if last { fh } else { row * 16 + 8 }
+        let c_to = if last { (fh + 1) / 2 } else { row * 8 + 4 }
+        for set in mut sets {
+            if set.deblock { feed_strip(mut set.feeds, dec, row, [y_done, c_done], [y_to, c_to], frame, alpha) }
+        }
+        y_done = y_to
+        c_done = c_to
+        dec.y.copy_within(0, 16 * ys, 8 * ys)
+        dec.cb.copy_within(0, 8 * cs, 8 * cs)
+        dec.cr.copy_within(0, 8 * cs, 8 * cs)
+    }
+    if fp_fast.eof { fail Error.Malformed }
+    for part in 0..dec.n_op { if dec.op[part].eof { fail Error.Malformed } }
+}
+
+/// Weights in 1/65536ths for pixels packed as 0xAAXXGGYY: `outer` for YY and then XX, and `green` in
+/// two halves. The sum is taken from `base` for chroma, whose largest weight only fits when negative.
+@derive(Copy)
+priv struct Mix { outer: [i16; 2], green: [i16; 2], base: i32, minus: bool }
+
+/// Luma, blue and red difference for 0xAARRGGBB.
+priv const FROM_ARGB: [Mix; 3] = [
+    Mix { outer: [7471, 19595], green: [19235, 19235], base: 32768, minus: false },
+    Mix { outer: [-32768, 11059], green: [10855, 10854], base: 8421375, minus: true },
+    Mix { outer: [5329, -32768], green: [13720, 13719], base: 8421375, minus: true },
+]
+/// The same for 0xAABBGGRR.
+priv const FROM_ABGR: [Mix; 3] = [
+    Mix { outer: [19595, 7471], green: [19235, 19235], base: 32768, minus: false },
+    Mix { outer: [11059, -32768], green: [10855, 10854], base: 8421375, minus: true },
+    Mix { outer: [-32768, 5329], green: [13720, 13719], base: 8421375, minus: true },
+]
+
+@inline(always)
+priv fn halfwords(v: simd<u32, 4>) -> simd<i16, 8> {
+    let t = [0u8; 16]
+    std.simd.u32x4.store(v, mut t, 0)
+    std.simd.i16x8.load(t, 0)
+}
+
+/// The mix of four pixels, as four values up to 255.
+@inline(always)
+@overflow(wrap)
+priv fn mix4(p: simd<u32, 4>, m: Mix) -> simd<u32, 4> {
+    let k = m.outer
+    let l = m.green
+    let g = (p >> std.simd.u32x4.splat(8)) & std.simd.u32x4.splat(255)
+    let sum = std.simd.i16x8.madd(halfwords(p & std.simd.u32x4.splat(0x00ff_00ff)), std.simd.i16x8.from_array([k[0], k[1], k[0], k[1], k[0], k[1], k[0], k[1]]))
+        + std.simd.i16x8.madd(halfwords(g | (g << std.simd.u32x4.splat(16))), std.simd.i16x8.from_array([l[0], l[1], l[0], l[1], l[0], l[1], l[0], l[1]]))
+    let base = jpeg.lanes(m.base)
+    let mixed = (if m.minus { base - sum } else { base + sum }) >> jpeg.lanes(16)
+    let t = [0u8; 16]
+    std.simd.i32x4.store(mixed, mut t, 0)
+    std.simd.u32x4.load(t, 0)
+}
+
+/// One plane of a row of packed pixels.
+@inline(always)
+@overflow(wrap)
+priv fn feed_mix(mut f: Feed, row: [u32], left: u64, m: Mix) {
+    let out = f.row.slice_mut(left, left + row.len())
+    let order = std.simd.u8x16.from_array([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
+    let x: u64 = 0
+    while x + 16 <= row.len() {
+        let quads = mix4(std.simd.u32x4.load_slice(row, x), m)
+            | (mix4(std.simd.u32x4.load_slice(row, x + 4), m) << std.simd.u32x4.splat(8))
+            | (mix4(std.simd.u32x4.load_slice(row, x + 8), m) << std.simd.u32x4.splat(16))
+            | (mix4(std.simd.u32x4.load_slice(row, x + 12), m) << std.simd.u32x4.splat(24))
+        let t = [0u8; 16]
+        std.simd.u32x4.store(quads, mut t, 0)
+        std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(t, 0), order), mut out, x)
+        x += 16
+    }
+    while x < row.len() { out[x] = mix4(std.simd.u32x4.splat(row[x]), m).to_array()[0].to_u8(); x += 1 }
+    feed_row(mut f)
+}
+
+/// A row of packed pixels for the first three planes.
+priv fn feed_pixels(mut feeds: Vec<Feed>, row: [u32], left: u64, abgr: bool) {
+    if abgr { for i in 0..3u64 { feed_mix(mut feeds[i], row, left, FROM_ABGR[i]) } }
+    else { for i in 0..3u64 { feed_mix(mut feeds[i], row, left, FROM_ARGB[i]) } }
+}
+
+/// Feeds a lossless frame as full-range YCbCr 4:4:4. Leaves transparent pixels of `argb` on white.
+@overflow(wrap)
+priv fn vp8l_feed(mut argb: Vec<u32>, frame: WebpFrame, has_alpha: bool, mut sets: Vec<FeedSet>) {
+    let w = frame.w.to_u64()
+    let left = frame.left.to_u64()
+    for y in 0..frame.h.to_u64() {
+        let row = argb.slice_mut(y * w, y * w + w)
+        for set in mut sets {
+            if set.feeds.len() <= 3 { continue }
+            for x in 0..w { set.feeds[3].row[left + x] = if has_alpha { (row[x] >> 24).to_u8() } else { 255 } }
+            feed_row(mut set.feeds[3])
+        }
+        if has_alpha {
+            for p in mut row {
+                let a = p >> 24
+                if a != 255 { p = (on_white(p >> 16, a) << 16) | (on_white(p >> 8, a) << 8) | on_white(p, a) }
+            }
+        }
+        for set in mut sets { feed_pixels(mut set.feeds, row, left, false) }
+    }
+}
+
+/// The planes for `order`, with the rows above the frame already in.
+priv fn feed_set(w: u32, h: u32, frame: WebpFrame, lossy: bool, has_alpha: bool, move order: jpeg.Order) -> FeedSet {
+    // A box filter lets fine detail alias at the output size, and decoding dwarfs the resampling.
+    let margin = std.num.max<u32>(200, order.margin)
+    // Steps are in luma samples, which is what lossless chroma has too.
+    let (luma, chroma) = jpeg.targets(w, h, order.fit, order.orientation)
+    let feeds: Vec<Feed> = [feed(w, h, luma, margin, jpeg.levels_for(lossy, order.jobs, false), if lossy { 235 } else { 255 })]
+    let (cw, ch) = if lossy { ((w + 1) / 2, (h + 1) / 2) } else { (w, h) }
+    if lossy { chroma = jpeg.Target { step_w: chroma.step_w / 2.0, step_h: chroma.step_h / 2.0, ..chroma } }
+    for _ in 0..2u32 { feeds.push(feed(cw, ch, chroma, margin, jpeg.levels_for(lossy, order.jobs, true), 128)) }
+    // Outside the frame is transparent, so WebP output needs a fourth plane there too.
+    let framed = frame.w != w || frame.h != h
+    if (has_alpha || framed) && shows_alpha(order.jobs) { feeds.push(feed(w, h, luma, margin, [jpeg.FULL_RANGE], 0)) }
+    for i in 0..feeds.len() { feed_blank(mut feeds[i], frame.top.to_u64() / (if lossy && (i == 1 || i == 2) { 2 } else { 1 })) }
+    FeedSet { order: move order, feeds: move feeds, deblock: luma.step_w < DEBLOCK_BELOW || luma.step_h < DEBLOCK_BELOW }
+}
+
+/// Whether any of `jobs` writes a format that keeps transparency.
+priv fn shows_alpha(jobs: [jpeg.Job]) -> bool {
+    for job in jobs { if job.format == .Webp || job.format == .Png { return true } }
+    false
+}
+
+/// Writes every file in `orders` from a WebP file, decoded once. JPEG output is on white where the file is
+/// transparent. An animation gives its first frame. Margins have no effect here.
+pub fn webp_thumbnails(data: [u8], caps: Caps, orders: [jpeg.Order], profile: view jpeg.Profile, mut made: jpeg.Made) fails { Error } {
+    if !is_webp(data) { fail Error.Unsupported }
+    let source = webp_source(data, caps)?
+    let w = source.header.w
+    let h = source.header.h
+    let (frame, lossy) = match source.raster {
+        .Vp8(found) => (found, true),
+        .Vp8L(found) => (found, false),
+        _ => fail Error.Unsupported,
+    }
+    let payload = data[frame.at..frame.at + frame.len]
+    let has_alpha = source.header.has_alpha && if lossy { frame.alpha_at != 0 } else { le32(payload, 1) & 0x10000000 != 0 }
+    if (!lossy || has_alpha) && frame.w.to_u64() * frame.h.to_u64() > WHOLE_PIXELS {
+        fail Error.PixelLimit { w: frame.w, h: frame.h }
+    }
+    let sets: Vec<FeedSet> = []
+    for order in orders {
+        let rest = if lossy { order.clone() } else { order.only(false) }
+        if rest.jobs.len() > 0 { sets.push(feed_set(w, h, frame, lossy, has_alpha, move rest)) }
+    }
+    if lossy {
+        let alpha = if has_alpha { vp8_decode_alpha(data, frame)? } else { [] }
+        vp8_feed(payload, frame, alpha, mut sets)?
+        for set in mut sets {
+            if set.feeds.len() <= 3 { continue }
+            if !has_alpha && alpha.len() == 0 { alpha = Vec.filled(frame.w.to_u64() * frame.h.to_u64(), 255) }
+            feed_decoded(mut set.feeds[3], alpha, 0, frame.w.to_u64(), 0, frame.h.to_u64(), frame, 1, [])
+        }
+    } else {
+        let bits = WebpBits { byte: 5 }
+        let argb = webp_stream(payload, mut bits, frame.w, frame.h, true)?
+        // PNG output keeps the colours at full resolution, so it goes before the others change them.
+        argb_pngs(w, h, frame, argb, has_alpha, orders, profile, mut made)
+        vp8l_feed(mut argb, frame, has_alpha, mut sets)
+    }
+    let bottom = (frame.top + frame.h).to_u64()
+    for set in move sets {
+        let planes: Vec<jpeg.Plane> = []
+        for f in move set.feeds {
+            let sub: u64 = if lossy && (planes.len() == 1 || planes.len() == 2) { 2 } else { 1 }
+            feed_blank(mut f, (h.to_u64() + sub - 1) / sub - (bottom + sub - 1) / sub)
+            feed_flush(mut f)
+            planes.push(move f.plane)
+        }
+        jpeg.finish(move planes, set.order, false, true, profile, mut made)
+    }
+}
+
+/// Writes the PNG files in `orders` from a lossless frame on a `w` x `h` canvas.
+priv fn argb_pngs(w: u32, h: u32, frame: WebpFrame, argb: [u32], has_alpha: bool, orders: [jpeg.Order], profile: view jpeg.Profile, mut made: jpeg.Made) {
+    let list = shrinkers(w, h, 4, has_alpha || frame.w != w || frame.h != h, [order.only(true) for order in orders])
+    if list.len() == 0 { return }
+    let row: Vec<u8> = Vec.filled(w.to_u64() * 4, 0)
+    let rgba = row.view_of_mut()
+    for y in 0..h {
+        if y >= frame.top && y < frame.top + frame.h {
+            for x in 0..frame.w {
+                let v = argb[(y - frame.top).to_u64() * frame.w.to_u64() + x.to_u64()]
+                let i = (frame.left + x).to_u64() * 4
+                rgba[i] = (v >> 16).to_u8()
+                rgba[i + 1] = (v >> 8).to_u8()
+                rgba[i + 2] = v.to_u8()
+                rgba[i + 3] = if has_alpha { (v >> 24).to_u8() } else { 255 }
+            }
+        } else if y == frame.top + frame.h {
+            for i in 0..rgba.len() { rgba[i] = 0 }
+        }
+        shrinkers_row(mut list, rgba)
+    }
+    shrinkers_finish(move list, profile, mut made)
+}
+
+priv fn webp_push_chunk(mut out: Vec<u8>, name: [u8], data: [u8]) {
+    out.push_bytes(name)
+    webp_push_u32(mut out, data.len().to_u32())
+    out.push_bytes(data)
+    if data.len() & 1 != 0 { out.push(0) }
+}
+
+priv fn webp_push_u32(mut out: Vec<u8>, v: u32) {
+    out.push_bytes([(v & 255).to_u8(), ((v >> 8) & 255).to_u8(), ((v >> 16) & 255).to_u8(), (v >> 24).to_u8()])
+}
+
+/// A lossy WebP file from upright video-range planes, padded to whole macroblocks. `alpha` has the
+/// luma's layout or is empty, and the planes hold the picture on white where it is not opaque.
+@overflow(wrap)
+pub fn webp_photo(w: u32, h: u32, y: [u8], ys: u64, cb: [u8], cr: [u8], cs: u64, alpha: [u8], quality: u32, profile: [u8]) -> Vec<u8> {
+    let transparent = for v in alpha { if v != 255 { break true } } else { false }
+    let frame: Vec<u8> = []
+    let mask: Vec<u8> = []
+    if transparent {
+        // Take the white back out, so the picture can go on any background.
+        let luma: Vec<u8> = y.to_vec()
+        let blue: Vec<u8> = cb.to_vec()
+        let red: Vec<u8> = cr.to_vec()
+        for i in 0..luma.len() { luma[i] = without(luma[i], 235, alpha[i].to_u32()) }
+        for i in 0..blue.len() {
+            let at = i / cs * 2 * ys + i % cs * 2
+            let a = (alpha[at].to_u32() + alpha[at + 1].to_u32() + alpha[at + ys].to_u32() + alpha[at + ys + 1].to_u32() + 2) >> 2
+            blue[i] = without(blue[i], 128, a)
+            red[i] = without(red[i], 128, a)
+        }
+        frame = vp8_encode(w, h, luma, ys, blue, red, cs, quality)
+        mask = webp_alpha(w, h, alpha, ys)
+    } else { frame = vp8_encode(w, h, y, ys, cb, cr, cs, quality) }
+    let body: Vec<u8> = Vec.with_capacity_u8(frame.len() + mask.len() + profile.len() + 64)
+    body.push_bytes(b"RIFF")
+    webp_push_u32(mut body, 0) // patch the length once all padded chunks are present
+    body.push_bytes(b"WEBP")
+    if transparent || profile.len() > 0 {
+        let flags: u8 = (if transparent { 0x10 } else { 0 }) | (if profile.len() > 0 { 0x20 } else { 0 })
+        let ww = w - 1
+        let hh = h - 1
+        webp_push_chunk(mut body, b"VP8X", [flags, 0, 0, 0, (ww & 255).to_u8(), (ww >> 8).to_u8(), 0, (hh & 255).to_u8(), (hh >> 8).to_u8(), 0])
+        if profile.len() > 0 { webp_push_chunk(mut body, b"ICCP", profile) }
+        if transparent { webp_push_chunk(mut body, b"ALPH", mask) }
+    }
+    webp_push_chunk(mut body, b"VP8 ", frame)
+    let size = (body.len() - 8).to_u32()
+    let header = body.slice_mut(0, 8)
+    std.bytes.store_u32_le_slice(mut header, 4, size)
+    body
+}
+
+/// Undoes `over`. Fully transparent samples stay as the background, which is flat and cheap.
+@inline
+@overflow(wrap)
+priv fn without(v: u8, under: u8, alpha: u32) -> u8 {
+    if alpha == 255 || alpha == 0 { return v }
+    let mixed = v.to_i32() * 255 - under.to_i32() * (255 - alpha.to_i32())
+    vp8_clip8((mixed + alpha.to_i32() / 2) / alpha.to_i32())
+}
+
+/// An ALPH chunk's payload: the mask as the green of a lossless image, less that image's header.
+priv fn webp_alpha(w: u32, h: u32, alpha: [u8], stride: u64) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h.to_u64() { for x in 0..w.to_u64() { pixels.push_bytes([0, alpha[y * stride + x], 0, 255]) } }
+    let out: Vec<u8> = [1]
+    let file = webp_encode(Image { w, h, pixels: move pixels })
+    out.push_bytes(file[25..20 + le32(file, 16).to_u64()])
+    out
+}

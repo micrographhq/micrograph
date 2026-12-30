@@ -1,0 +1,542 @@
+namespace image.jpeg
+
+// Progressive JPEG for the thumbnail engine. A block keeps the few coefficients the thumbnail
+// uses and one bit for each of the others, which says whether it is non-zero. That bit is all a
+// refinement scan needs to know to step over a coefficient, so the rest are never stored.
+
+/// Refinement scans hold most of a file, but each only halves the step its coefficients are known
+/// to. A plane shrunk to 2 samples per block or fewer skips the last ones while what stays unknown
+/// is at most this much, on the scale where 8 is one grey level. That averages out in the resize, and
+/// more so the further it still shrinks. On five photos saved at quality 50 to 92, these limits cost
+/// under half a point of SSIMULACRA2 on average. Colour, after the first component, has little left to skip.
+priv fn coarse_error(p: view Plane, component: u64) -> u32 {
+    if p.n > 2 { 0 } else if component > 0 { 12 } else if p.shrink < 1.5 { 15 } else { 18 }
+}
+
+/// One scan, with the parameter markers that come before it.
+priv struct ScanPlan {
+    scan: Scan,
+    markers: u64,
+    start: u64,
+    restart: u64,
+}
+
+priv struct SparseComponent {
+    /// `n` x `n` coefficients per block, in rows.
+    low: Vec<i16>,
+    /// One bit per zigzag index. Empty when no refinement scan will read it.
+    nonzero: Vec<u64>,
+}
+
+/// Length in bits 0..4 and symbol from bit 8, for the code that starts `win`.
+@inline(always)
+@overflow(wrap)
+priv fn next_symbol(t: view SymbolTable, win: u64) -> u32 fails { image.Error } {
+    let code = t.one[win >> 53].to_u32()
+    if code == 0 { code = long_symbol(t, win) }
+    if code == 0 { fail image.Error.Malformed }
+    code
+}
+
+/// What a scan touches in one component.
+@derive(Copy)
+priv struct Band {
+    ss: u32,
+    se: u32,
+    al: u32,
+    /// Coefficients the thumbnail uses, by zigzag index.
+    need: u64,
+    slots: [u8; 64],
+    side: u64,
+    size: u64,
+    left: u64,
+    top: u64,
+    width: u64,
+    height: u64,
+    cropped: bool,
+}
+
+/// Keep the scan's full nonzero mask for entropy dependencies. Discarded
+/// coefficients share a scratch block at index zero and are never rendered.
+@inline(always)
+@overflow(wrap)
+priv fn coefficient_base(b: view Band, block: u64, stride: u64) -> u64 {
+    if !b.cropped { return block * b.size }
+    let x = block % stride - b.left
+    let y = block / stride - b.top
+    if x >= b.width || y >= b.height { return 0 }
+    (1 + y * b.width + x) * b.size
+}
+
+/// Bits `from..=to`.
+@inline
+@overflow(wrap)
+priv fn bit_range(from: u32, to: u32) -> u64 {
+    (0xffff_ffff_ffff_ffffu64 << from.to_u64()) & (0xffff_ffff_ffff_ffffu64 >> (63 - to).to_u64())
+}
+
+/// Applies the correction bits at `p`, one for each coefficient in `known`, to those kept.
+@inline(always)
+@overflow(wrap)
+priv fn correct(data: [u8], p: u64, known: u64, band: view Band, mut low: [i16], base: u64) {
+    let m = known & band.need
+    let bit = 1i32 << band.al.to_i32()
+    while m != 0 {
+        let lowest = m & (0 - m)
+        let win = window(data, p + (known & (lowest - 1)).popcount())
+        let at = base + band.slots[lowest.trailing_zeros() & 63].to_u64()
+        low[at] = refine_nz(win, low[at].to_i32(), bit)
+        m = m & (m - 1)
+    }
+}
+
+/// Later passes over a band. `at` is the first block, and the scan wraps after `cols` of `stride`.
+/// Returns the bit after the last one used.
+@overflow(wrap)
+priv fn refine_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64, cols: u64, stride: u64,
+    table: view SymbolTable, band: view Band, mut low: [i16], mut nonzero: [u64]) -> u64 fails { image.Error } {
+    let p = from
+    let whole = bit_range(band.ss, band.se)
+    let bit = 1i32 << band.al.to_i32()
+    let run_left: u64 = 0
+    let mx = first % cols
+    let row = first / cols * stride
+    for _ in 0..count {
+        if p >= bits.limit { p = bits.refill(data, p) }
+        let piece = bits.view()
+        let block = row + mx
+        mx += 1
+        if mx == cols { mx = 0; row += stride }
+        let base = coefficient_base(band, block, stride)
+        let seen = nonzero[block]
+        let known = seen & whole
+        if run_left > 0 {
+            run_left -= 1
+            correct(piece, p, known, band, mut low, base)
+            p += known.popcount()
+            continue
+        }
+        let zeros = ~seen & whole
+        let fresh: u64 = 0
+        let k = band.ss
+        // The stream from `p`, of which `left` bits are real. A code and its sign use up to 17.
+        let win = window(piece, p)
+        let left = 64 - (p & 31).to_i64()
+        while k <= band.se {
+            if left < 17 { win = window(piece, p); left = 64 - (p & 31).to_i64() }
+            let e = next_symbol(table, win)?
+            let length = (e & 31).to_u64()
+            let run = (e >> 12) & 15
+            let size = (e >> 8) & 15
+            win = win << length
+            p += length
+            let ahead = 0xffff_ffff_ffff_ffffu64 << k.to_u64()
+            if size == 0 && run != 15 {
+                win = window(piece, p)
+                run_left = (1u64 << run.to_u64()) + ((win >> 1) >> (63 - run.to_u64())) - 1
+                p += run.to_u64()
+                let rest = known & ahead
+                correct(piece, p, rest, band, mut low, base)
+                p += rest.popcount()
+                break
+            }
+            if size > 1 { fail image.Error.Malformed }
+            let positive = win >> 63 != 0
+            win = win << size.to_u64()
+            p += size.to_u64()
+            // The run counts coefficients that are still zero, and the others each take one bit.
+            let open = zeros & ahead
+            // Drops the lowest `run` bits. Runs under four are most of them and take no branch.
+            let one = (run & 1).to_u64()
+            let two = ((run >> 1) & 1).to_u64()
+            open = open & (open - one)
+            open = open & (open - two)
+            open = open & (open - two)
+            while run > 3 { for _ in 0..4u32 { open = open & (open - 1) }; run -= 4 }
+            let target = open & (0 - open)
+            let passed = known & ahead & (target - 1)
+            if passed & band.need != 0 { correct(piece, p, passed, band, mut low, base) }
+            let fixes = passed.popcount()
+            win = win << fixes
+            p += fixes
+            left -= (length + size.to_u64() + fixes).to_i64()
+            if target == 0 {
+                if size != 0 { fail image.Error.Malformed }
+                break
+            }
+            k = target.trailing_zeros().to_u32()
+            if size != 0 {
+                fresh |= target
+                if target & band.need != 0 {
+                    low[base + band.slots[k & 63].to_u64()] = (if positive { bit } else { -bit }).to_i16()
+                }
+            }
+            k += 1
+        }
+        nonzero[block] = seen | fresh
+    }
+    p
+}
+
+/// The first pass over a band.
+@overflow(wrap)
+priv fn first_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64, cols: u64, stride: u64,
+    table: view SymbolTable, band: view Band, mut low: [i16], mut nonzero: [u64]) -> u64 fails { image.Error } {
+    let p = from
+    let run_left: u64 = 0
+    let mx = first % cols
+    let row = first / cols * stride
+    let track = nonzero.len() != 0
+    for _ in 0..count {
+        if p >= bits.limit { p = bits.refill(data, p) }
+        let piece = bits.view()
+        let block = row + mx
+        mx += 1
+        if mx == cols { mx = 0; row += stride }
+        if run_left > 0 { run_left -= 1; continue }
+        let fresh: u64 = 0
+        let k = band.ss
+        while k <= band.se {
+            let win = window(piece, p)
+            let e = next_symbol(table, win)?
+            let length = (e & 31).to_u64()
+            let run = (e >> 12) & 15
+            let size = ((e >> 8) & 15).to_u64()
+            win = win << length
+            p += length
+            if size == 0 {
+                if run == 15 { k += 16; continue }
+                run_left = (1u64 << run.to_u64()) + ((win >> 1) >> (63 - run.to_u64())) - 1
+                p += run.to_u64()
+                break
+            }
+            k += run
+            if k > band.se { fail image.Error.Malformed }
+            p += size
+            let here = 1u64 << k.to_u64()
+            fresh |= here
+            if here & band.need != 0 {
+                low[coefficient_base(band, block, stride) + band.slots[k & 63].to_u64()] = (take_value(win, size) << band.al.to_i32()).to_i16()
+            }
+            k += 1
+        }
+        if track { nonzero[block] = nonzero[block] | fresh }
+    }
+    p
+}
+
+/// DC values or one more bit of them, for one or more components.
+@overflow(wrap)
+priv fn dc_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64, cols: u64, plan: view ScanPlan,
+    components: [Component], tables: [SymbolTable], bands: [Band], mut sparse: Vec<SparseComponent>) -> u64 fails { image.Error } {
+    let p = from
+    let preds = [0i32; 4]
+    let mx = first % cols
+    let my = first / cols
+    let al = plan.scan.al.to_i32()
+    let refine = plan.scan.ah != 0
+    let single = plan.scan.components.len() == 1
+    for _ in 0..count {
+        if p >= bits.limit { p = bits.refill(data, p) }
+        let piece = bits.view()
+        for j in 0..plan.scan.components.len() {
+            let i = plan.scan.components[j].index.to_u64()
+            let h = if single { 1 } else { components[i].h.to_u64() }
+            let v = if single { 1 } else { components[i].v.to_u64() }
+            let stride = components[i].alloc_x.to_u64()
+            for y in 0..v {
+                for x in 0..h {
+                    let at = coefficient_base(bands[i], (my * v + y) * stride + mx * h + x, stride)
+                    let win = window(piece, p)
+                    if refine {
+                        if win >> 63 != 0 { sparse[i].low[at] = (sparse[i].low[at].to_i32() | (1i32 << al)).to_i16() }
+                        p += 1
+                        continue
+                    }
+                    let e = next_symbol(tables[j], win)?
+                    let length = (e & 31).to_u64()
+                    let size = ((e >> 8) & 15).to_u64()
+                    if size > 0 { preds[j] = preds[j] + take_value(win << length, size) }
+                    p += length + size
+                    sparse[i].low[at] = (preds[j] << al).to_i16()
+                }
+            }
+        }
+        mx += 1
+        if mx == cols { mx = 0; my += 1 }
+    }
+    p
+}
+
+/// Reads every scan header. Table markers are left in `markers` for the decoding pass.
+priv fn plan_scans(data: [u8], mut frame: Frame, caps: image.Caps, mut markers: Vec<Marker>) -> Vec<ScanPlan> fails { image.Error } {
+    let plans: Vec<ScanPlan> = []
+    let work: u64 = 0
+    let max_work: u64 = 0
+    for c in frame.components { max_work += c.alloc_x.to_u64() * c.alloc_y.to_u64() * 1024 }
+    loop {
+        if frame.cursor.at >= data.len() && plans.len() > 0 { break }
+        let marker = frame.cursor.next_marker(data, caps)?
+        if marker.code == 0xd9 { break }
+        if marker.is_sof() { fail image.Error.Malformed }
+        if plans.len() > 0 && (marker.code == 0xdb || marker.code == 0xc4) { markers.push(marker); continue }
+        if marker.code != 0xda { frame.tables.read_parameter(data, marker, mut frame.meta)?; continue }
+        let scan = parse_sos(data, marker.payload, marker.len, mut frame.meta, frame.components)?
+        let (cols, rows) = scan_grid(scan, frame)
+        let total = cols * rows
+        let restart = frame.meta.restart_interval.to_u64()
+        let start = frame.cursor.at
+        let _ = scan_segments(data, mut frame.cursor.at, frame.meta, total)?
+        if !scan_count_allowed(plans.len() + 1) { fail image.Error.Malformed }
+        work = advance_scan_work(work, total * (scan.se - scan.ss + 1).to_u64(), max_work)?
+        plans.push(ScanPlan { scan: move scan, markers: markers.len(), start, restart })
+    }
+    if plans.len() == 0 || frame.meta.scanned != (1u32 << frame.components.len().to_u32()) - 1 { fail image.Error.Malformed }
+    plans
+}
+
+/// Which scans the coefficients depend on, for `n[c]` samples a side in component `c` that may be off by `error[c]`.
+priv fn useful_scans(plans: [ScanPlan], frame: view Frame, n: [u64; 4], error: [u32; 4]) -> Vec<bool> {
+    let need = [0u64; 4]
+    let coarse = [0u32; 4]
+    for c in 0..frame.components.len() {
+        need[c] = needed(n[c])
+        let q = frame.tables.quants[frame.components[c].tq]
+        let step = std.num.max<u32>(q[1].to_u32(), std.num.max<u32>(q[8].to_u32(), q[9].to_u32()))
+        while coarse[c] < 13 && ((2u32 << coarse[c]) - 1) * step <= error[c] { coarse[c] = coarse[c] + 1 }
+    }
+    // Backwards, since a refinement scan cannot be read without the scans before it.
+    let useful = Vec.filled(plans.len(), false)
+    let i = plans.len()
+    while i > 0 {
+        i -= 1
+        let ss = plans[i].scan.ss
+        if ss == 0 { useful[i] = true; continue }
+        let c = plans[i].scan.components[0].index
+        let band = bit_range(ss, plans[i].scan.se)
+        if band & need[c] == 0 || (plans[i].scan.ah != 0 && plans[i].scan.ah <= coarse[c]) { continue }
+        useful[i] = true
+        if plans[i].scan.ah != 0 { need[c] = need[c] | band }
+    }
+    useful
+}
+
+/// The coefficients after the first that `n` samples a side use, by zigzag index.
+priv fn needed(n: u64) -> u64 {
+    let (slots, last) = slots_for(n)
+    let kept: u64 = 0
+    for k in 1..last + 1 { if slots[k] < 64 { kept |= 1u64 << k.to_u64() } }
+    kept
+}
+
+/// Units across and down: MCUs when a scan interleaves components, otherwise blocks.
+priv fn scan_grid(scan: view Scan, frame: view Frame) -> (u64, u64) {
+    if scan.components.len() > 1 {
+        return (ceil_div(frame.meta.w, frame.meta.max_h * 8).to_u64(), ceil_div(frame.meta.h, frame.meta.max_v * 8).to_u64())
+    }
+    let c = scan.components[0].index
+    (frame.components[c].actual_x.to_u64(), frame.components[c].actual_y.to_u64())
+}
+
+/// Progressive scan state shared by every set of planes.
+priv struct Coefficients {
+    bands: Vec<Band>,
+    plans: Vec<ScanPlan>,
+    /// Which scans were read, and which of them each set would have read alone.
+    read: Vec<bool>,
+    alone: Vec<Vec<bool>>,
+    sparse: Vec<SparseComponent>,
+}
+
+@overflow(wrap)
+priv fn read_coefficients(data: [u8], mut frame: Frame, caps: image.Caps, sets: [Vec<Plane>]) -> Coefficients fails { image.Error } {
+    let bands: Vec<Band> = []
+    let count = frame.components.len()
+    // Each component keeps what its largest blocks need, over all the blocks that reach any output.
+    let sides = [0u64; 4]
+    let errors = [0u32; 4]
+    for i in 0..count {
+        let first = sets[0][i]
+        let cols = blocks_of(first.cols, first.n)
+        let rows = blocks_of(first.rows, first.n)
+        for set in sets {
+            // The strictest of the sets with the largest blocks.
+            let error = coarse_error(set[i], i)
+            if set[i].n > sides[i] || (set[i].n == sides[i] && error < errors[i]) { errors[i] = error }
+            sides[i] = std.num.max<u64>(sides[i], set[i].n)
+            cols = join(cols, blocks_of(set[i].cols, set[i].n))
+            rows = join(rows, blocks_of(set[i].rows, set[i].n))
+        }
+        let n = sides[i]
+        let (slots, _) = slots_for(n)
+        let left = cols.from
+        let top = rows.from
+        let width = cols.to - left
+        let height = rows.to - top
+        let blocks = frame.components[i].alloc_x.to_u64() * frame.components[i].alloc_y.to_u64()
+        // Keep dense indexing for small trims and MCU padding.
+        let cropped = (width * height + 1) * 4 < blocks * 3
+        bands.push(Band { ss: 0, se: 0, al: 0, need: needed(n), slots, side: n, size: n * n, left, top, width, height, cropped })
+    }
+    let markers: Vec<Marker> = []
+    let plans = plan_scans(data, mut frame, caps, mut markers)?
+    let read = useful_scans(plans, frame, sides, errors)
+    let alone: Vec<Vec<bool>> = []
+    for set in sets {
+        let own = [0u64; 4]
+        let allowed = [0u32; 4]
+        for i in 0..count { own[i] = set[i].n; allowed[i] = coarse_error(set[i], i) }
+        alone.push(useful_scans(plans, frame, own, allowed))
+    }
+    let bytes: u64 = 0
+    for i in 0..count { bytes += frame.components[i].alloc_x.to_u64() * frame.components[i].alloc_y.to_u64() * (bands[i].size * 2 + 8) }
+    if bytes > 536_870_912 { fail image.Error.PixelLimit { w: frame.meta.w, h: frame.meta.h } }
+    let sparse: Vec<SparseComponent> = []
+    for i in 0..count {
+        let blocks = frame.components[i].alloc_x.to_u64() * frame.components[i].alloc_y.to_u64()
+        let tracked = refined(plans, read, i)
+        let stored = if bands[i].cropped { bands[i].width * bands[i].height + 1 } else { blocks }
+        sparse.push(SparseComponent { low: Vec.filled<i16>(stored * bands[i].size, 0), nonzero: Vec.filled<u64>(if tracked { blocks } else { 0 }, 0) })
+    }
+    let applied: u64 = 0
+    for at in 0..plans.len() {
+        let plan = plans[at]
+        while applied < plan.markers {
+            let marker = markers[applied]
+            frame.tables.read_parameter(data, marker, mut frame.meta)?
+            applied += 1
+        }
+        for sc in plan.scan.components { latch_table(mut frame.components[sc.index], frame.tables.quants, frame.tables.quant_present)? }
+        if !read[at] { continue }
+        let tables: Vec<SymbolTable> = []
+        if plan.scan.ss > 0 || plan.scan.ah == 0 {
+            for sc in plan.scan.components {
+                let huffman = if plan.scan.ss > 0 { frame.tables.ac[sc.ac] } else { frame.tables.dc[sc.dc] }
+                if !huffman.present { fail image.Error.Malformed }
+                tables.push(symbol_table(huffman))
+            }
+        }
+        let bits = scan_bits(data, plan.start, unit_blocks(plan.scan, frame.components))
+        let (cols, rows) = scan_grid(plan.scan, frame)
+        let total = cols * rows
+        let done: u64 = 0
+        let segment: u64 = 0
+        while done < total {
+            let count = if plan.restart == 0 { total } else { std.num.min<u64>(plan.restart, total - done) }
+            let i = plan.scan.components[0].index.to_u64()
+            let p: u64 = 0
+            if segment > 0 {
+                let .Some(from) = bits.restart(data, segment - 1) else { fail image.Error.Malformed }
+                p = from
+            }
+            if plan.scan.ss == 0 {
+                p = dc_blocks(data, mut bits, p, done, count, cols, plan, frame.components, tables, bands, mut sparse)?
+            } else {
+                let band = Band { ss: plan.scan.ss, se: plan.scan.se, al: plan.scan.al, ..bands[i] }
+                let stride = frame.components[i].alloc_x.to_u64()
+                let low = sparse[i].low.slice_mut(0, sparse[i].low.len())
+                let nonzero = sparse[i].nonzero.slice_mut(0, sparse[i].nonzero.len())
+                if plan.scan.ah == 0 { p = first_blocks(data, mut bits, p, done, count, cols, stride, tables[0], band, mut low, mut nonzero)? }
+                else { p = refine_blocks(data, mut bits, p, done, count, cols, stride, tables[0], band, mut low, mut nonzero)? }
+            }
+            if bits.passed(p, segment) { fail image.Error.Malformed }
+            done += count
+            segment += 1
+        }
+    }
+    Coefficients { bands: move bands, plans: move plans, read: move read, alone: move alone, sparse: move sparse }
+}
+
+/// Fills the planes of set `which`, exactly as if they had been decoded alone.
+@overflow(wrap)
+priv fn render_coefficients(frame: view Frame, decoded: view Coefficients, which: u64, mut planes: Vec<Plane>) {
+    let bands: [Band] = decoded.bands
+    let plans: [ScanPlan] = decoded.plans
+    let sparse: [SparseComponent] = decoded.sparse
+    let block = [0i32; 128]
+    let own = [0i16; 64]
+    for i in 0..planes.len() {
+        let c = frame.components[i]
+        let n = planes[i].n
+        let stride = planes[i].stride
+        let across = c.alloc_x.to_u64()
+        let low: [i16] = sparse[i].low
+        let (slots, _) = slots_for(n)
+        let side = bands[i].side
+        let stripe: Vec<u8> = Vec.filled(stride * n, 0)
+        let cols = blocks_of(planes[i].cols, n)
+        let rows = blocks_of(planes[i].rows, n)
+        // Skipped bits put a value anywhere up to the next step it could tell apart, so take the middle.
+        let quant = [0i32; 64]
+        let lift = [0i32; 64]
+        let skipped = [0i32; 64]
+        for k in 0..64u32 {
+            let slot = slots[k].to_u64()
+            if slot > 63 { continue }
+            quant[slot] = c.quant[ZIGZAG[k]].to_i32()
+            if k > 0 {
+                skipped[slot] = unread(plans, decoded.alone[which], i, k).to_i32()
+                lift[slot] = (((1i32 << skipped[slot]) - 1) * quant[slot]) >> 1
+            }
+        }
+        for by in 0..c.alloc_y.to_u64() {
+            let dst = stripe.view_of_mut()
+            let row_used = holds(rows, by)
+            for bx in 0..across {
+                if !row_used || !holds(cols, bx) { continue }
+                let base = coefficient_base(bands[i], by * across + bx, across)
+                let from = low[base..base + n * n]
+                if side != n {
+                    // Another set needed more of this block. Leave out what this one would not have read.
+                    for y in 0..n {
+                        for x in 0..n {
+                            let v = low[base + y * side + x].to_i32()
+                            let bits = skipped[y * n + x]
+                            own[y * n + x] = (if v < 0 { -((-v >> bits) << bits) } else { (v >> bits) << bits }).to_i16()
+                        }
+                    }
+                    from = own[0..n * n]
+                }
+                let j: u64 = 0
+                while j + 8 <= n * n {
+                    let x = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(from, j))
+                    let q = std.simd.i32x8.load_slice(quant, j)
+                    let bias = std.simd.i32x8.load_slice(lift, j)
+                    // Arithmetic sign masks give +1, 0 or -1 even for -32768.
+                    let sign = (x >> lanes8(31)) - ((lanes8(0) - x) >> lanes8(31))
+                    std.simd.i32x8.store_slice(x * q + sign * bias, mut block, j)
+                    j += 8
+                }
+                while j < n * n {
+                    let x = from[j].to_i32()
+                    block[j] = x * quant[j] + (if x > 0 { lift[j] } else if x < 0 { -lift[j] } else { 0 })
+                    j += 1
+                }
+                emit_block(mut block, n, 1, mut dst, bx * n, stride)
+                block[0] = 0
+            }
+            push_rows(mut planes[i], stripe, n)
+        }
+    }
+}
+
+/// Whether a useful refinement scan covers component `c`.
+priv fn refined(plans: [ScanPlan], read: [bool], c: u64) -> bool {
+    for i in 0..plans.len() {
+        let plan = plans[i]
+        if read[i] && plan.scan.ss > 0 && plan.scan.ah != 0 && plan.scan.components[0].index.to_u64() == c { return true }
+    }
+    false
+}
+
+/// How many low bits of coefficient `k` in component `c` were skipped or never sent.
+priv fn unread(plans: [ScanPlan], read: [bool], c: u64, k: u32) -> u32 {
+    let least: u32 = 14
+    for i in 0..plans.len() {
+        let plan = plans[i]
+        if read[i] && plan.scan.ss > 0 && plan.scan.ss <= k && k <= plan.scan.se && plan.scan.components[0].index.to_u64() == c {
+            least = std.num.min<u32>(least, plan.scan.al)
+        }
+    }
+    if least == 14 { 0 } else { least }
+}

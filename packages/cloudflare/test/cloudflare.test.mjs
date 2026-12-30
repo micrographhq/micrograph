@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+import { createMicrograph } from '@micrograph/core/responsive';
+import { load } from '@micrograph/core';
+import { createImages } from '../images.mjs';
+import { readOptions } from '@micrograph/core/internal/address';
+import { createResizer } from '../resizer.mjs';
+import { signedUrls } from '@micrograph/core/sign';
+
+const root = new URL('../../../', import.meta.url);
+const wasm = await readFile(new URL('micrograph.wasm', root));
+const engine = await load(wasm);
+const files = {
+  'cover.jpg': await readFile(new URL('worker/public/examples/glasses.jpg', root)),
+  "it's/a+b & c.jpg": await readFile(new URL('test/fixtures/grey.jpg', root)),
+  'clear.webp': await readFile(new URL('test/fixtures/clear.webp', root)),
+};
+
+/** A Worker with its own bucket and cache. `resizes` lists what it had to make. */
+function deploy(options, bindings) {
+  const cached = new Map(), resizes = [];
+  globalThis.caches = { default: {
+    match: async key => cached.get(key)?.clone(),
+    put: async (key, response) => { cached.set(key, response); },
+  } };
+  const resize = createResizer(load, wasm);
+  const worker = createImages(async (input, options, operation) => {
+    if (!operation) resizes.push(options);
+    return resize(input, options, operation);
+  }, options);
+  const env = { IMAGES: { get: async name => files[name] && { size: files[name].length, body: new Blob([files[name]]).stream() } }, ...bindings };
+  const get = (address, headers) => worker.fetch(new Request(new URL(address, 'https://images.example.com'), { headers }), env, { waitUntil() {} });
+  return { get, resizes, cached };
+}
+const chrome = { accept: 'image/avif,image/webp,image/apng,*/*;q=0.8' };
+const info = async response => engine.inspect(new Uint8Array(await response.arrayBuffer()));
+
+test('format=auto follows the browser and the image', async () => {
+  const { get, resizes } = deploy();
+  const modern = await get('/img/clear.webp?width=80&format=auto', chrome);
+  assert.equal(modern.headers.get('content-type'), 'image/webp');
+  assert.equal(modern.headers.get('vary'), 'Accept');
+  assert.equal((await info(modern)).format, 'webp');
+  // Shared with addresses that name the format, which do not vary.
+  const named = await get('/img/clear.webp?width=80&format=webp');
+  assert.equal(named.headers.get('vary'), null);
+  assert.equal(resizes.length, 1);
+
+  const clear = await get('/img/clear.webp?width=80&format=auto', { accept: 'image/png,*/*' });
+  assert.equal(clear.headers.get('content-type'), 'image/png');
+  assert.equal((await info(clear)).hasAlpha, true);
+  const solid = await get('/img/cover.jpg?width=80&format=auto');
+  assert.equal(solid.headers.get('content-type'), 'image/jpeg');
+  assert.equal(solid.headers.get('vary'), 'Accept');
+  assert.equal(resizes.length, 3);
+  assert.equal((await get('/img/cover.jpg?width=80&format=auto')).headers.get('content-type'), 'image/jpeg');
+  assert.equal(resizes.length, 3);
+  assert.equal((await get('/img/cover.jpg?width=80')).headers.get('vary'), null); // JPEG is still the default
+});
+
+test('format=auto gives no WebP to a client that refuses it', async () => {
+  const { get } = deploy();
+  for (const [accept, type] of [
+    ['image/webp', 'webp'], ['IMAGE/WebP ; q=0.1, */*', 'webp'], ['image/jpeg,image/webp;q=1.0', 'webp'], ['image/webp;q=0.001', 'webp'],
+    ['image/jpeg, image/webp;q=0', 'jpeg'], ['image/webp; Q=0.000, */*', 'jpeg'], ['image/webpx', 'jpeg'], ['image/*', 'jpeg'], ['', 'jpeg'],
+  ]) {
+    const response = await get('/img/cover.jpg?width=80&format=auto', { accept });
+    assert.equal(response.headers.get('content-type'), 'image/' + type, accept);
+    assert.equal(response.headers.get('vary'), 'Accept');
+  }
+});
+
+test('malformed numbers are refused, not replaced by defaults', async () => {
+  const { get, resizes } = deploy();
+  for (const query of ['size=oops', 'quality=oops', 'width=80&dpr=oops', 'width=oops']) {
+    assert.equal((await get('/img/cover.jpg?' + query)).status, 400, query);
+  }
+  assert.equal(resizes.length, 0);
+});
+
+test('allowed widths round up, and keep the shape of a crop', () => {
+  const read = (query, widths = [100, 400, 1600]) => {
+    const { size, width, height, dpr } = readOptions(new URLSearchParams(query), { widths });
+    assert.equal(dpr, 1);
+    return size ?? [width, height];
+  };
+  assert.equal(read(''), 1600);
+  assert.equal(read('size=100'), 100);
+  assert.equal(read('size=101'), 400);
+  assert.equal(read('size=2000'), 1600);
+  assert.deepEqual(read('width=60&dpr=2'), [400, 2000]);
+  assert.deepEqual(read('width=2000'), [1600, 2000]);
+  assert.deepEqual(read('height=90'), [2000, 100]);
+  assert.deepEqual(read('width=80&height=60'), [100, 75]);
+  assert.deepEqual(read('width=300&height=1200'), [400, 1600]);
+  assert.deepEqual(read('width=500&height=1000'), [400, 800]); // 1600 would be 3200 high
+  assert.deepEqual(read('width=20&height=1000'), [40, 2000]); // none fits
+});
+
+test('the sizes that a page offers are the ones made', () => {
+  const lists = [[400, 800, 1200, 1600], [100, 400, 1600], [16, 667, 2000]];
+  const edges = [undefined, 20, 33, 80, 300, 401, 667, 900, 1500, 2400];
+  for (const widths of lists) {
+    const { getImageProps } = createMicrograph({ widths, formats: ['webp'] });
+    for (const width of edges) for (const height of edges) for (const sizes of [undefined, '50vw']) {
+      for (const entry of getImageProps({ src: 'a.jpg', width, height, sizes }).img.srcset.split(', ')) {
+        const [address, at] = entry.split(' ');
+        const query = new URL(address, 'https://x').searchParams;
+        const made = readOptions(query, { widths });
+        for (const side of ['width', 'height']) if (query.has(side)) assert.equal(made[side], Math.max(16, query.get(side)), address);
+        if (at.endsWith('w')) assert.equal(made.width + 'w', at);
+      }
+    }
+  }
+});
+
+test('allowed widths limit what is made', async () => {
+  const { get, resizes } = deploy({ widths: [400, 100] });
+  for (let width = 16; width <= 2000; width += 97) assert.equal((await get(`/img/cover.jpg?width=${width}`)).status, 200);
+  assert.deepEqual(resizes.map(({ width }) => width), [100, 400]);
+  assert.throws(() => deploy({ widths: [4000] }), /widths must be/);
+  assert.throws(() => deploy({ widths: [] }), /widths must be/);
+});
+
+test('a new version is made again and kept for a year', async () => {
+  const { get, resizes } = deploy();
+  const cache = async query => (await get('/img/cover.jpg?width=80' + query)).headers.get('cache-control');
+  assert.equal(await cache(''), 'public, max-age=86400');
+  assert.equal(await cache('&v=1'), 'public, max-age=31536000, immutable');
+  await cache('&v=1');
+  assert.equal(resizes.length, 2);
+  await cache('&v=2');
+  assert.equal(resizes.length, 3);
+  assert.equal((await get('/img/cover.jpg?width=80&v=' + 'x'.repeat(101))).status, 400);
+});
+
+test('with a signing key, only signed addresses work', async () => {
+  const { get, resizes } = deploy({ signingKeyBinding: 'SIGNING_KEY' }, { SIGNING_KEY: 'a key' });
+  const { getImageProps } = createMicrograph({ provider: signedUrls({ endpoint: 'https://images.example.com/img', signingKey: 'a key' }) });
+  for (const src of Object.keys(files)) {
+    const { sources, img } = getImageProps({ src, width: 80, height: 60, position: [0.2, 0.5], version: '2026-12-26T20:00:00+10:00' });
+    for (const [address] of [...sources, img].flatMap(({ srcset }) => srcset.split(', ').map(entry => entry.split(' ')))) {
+      assert.equal((await get(address)).status, 200, address);
+      const made = resizes.length;
+      for (const forged of [
+        address.replace('width=', 'width=1'), address.replace(/&s=.*/, ''), address + '&width=90', address.slice(0, -1),
+        address.replace(/s=.*/, 's=' + 'A'.repeat(43)), address.replace('/img/', '/img/x'),
+      ]) assert.equal((await get(forged)).status, 403, forged);
+      assert.equal(resizes.length, made);
+    }
+  }
+  assert.equal(getImageProps({ src: 'https://example.com/a.jpg' }).img.src, 'https://example.com/a.jpg');
+  assert.throws(() => signedUrls({}), /needs a signingKey/);
+  const unset = await deploy({ signingKeyBinding: 'the key itself' }).get('/img/cover.jpg?width=80');
+  assert.equal(unset.status, 500);
+  const message = await unset.text();
+  assert.match(message, /signingKeyBinding/);
+  assert.doesNotMatch(message, /the key itself/);
+});
+
+test('settings that would leave addresses unsigned are refused', () => {
+  for (const options of [{ secret: 'SIGNING_KEY' }, { signingKey: 'SIGNING_KEY' }, { secret: undefined }, { signingKeyBinding: '' }, { signingKeyBinding: null }]) {
+    assert.throws(() => createImages(() => {}, options), { name: 'TypeError', message: /signingKeyBinding/ });
+  }
+});
+
+test('an image address can leave the format to the Worker', async () => {
+  const { get } = deploy();
+  const { sources, img } = createMicrograph({ formats: ['auto'], widths: [100, 200] }).getImageProps({ src: 'cover.jpg', version: 3 });
+  assert.deepEqual(sources, []);
+  assert.equal(img.srcset, '/img/cover.jpg?width=100&quality=80&format=auto&v=3 100w, /img/cover.jpg?width=200&quality=80&format=auto&v=3 200w');
+  const response = await get(img.src, chrome);
+  const { format, width } = await info(response);
+  assert.deepEqual([format, width], ['webp', 200]);
+});
+
+test('resizer() looks for the IMAGES and IMAGE_LIMITER bindings', async (t) => {
+  // Bundlers give a Worker its .wasm import as a compiled module. This does the same in Node.
+  const hooks = registerHooks({
+    load: (url, context, next) => url.endsWith('/micrograph.wasm') ? {
+      format: 'module', shortCircuit: true,
+      source: `import { readFileSync } from 'node:fs'; export default new WebAssembly.Module(readFileSync(new URL(${JSON.stringify(url)})));`,
+    } : next(url, context),
+  });
+  globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
+  t.after(() => { hooks.deregister(); delete globalThis.caches; });
+  const { resizer } = await import('../index.mjs');
+  const get = (route, env) => route.fetch(new Request('https://me.example/img/a.jpg?width=80'), env, { waitUntil() {} });
+  const body = files['cover.jpg'];
+  const store = { get: async () => ({ size: body.length, body: new Blob([body]).stream() }) };
+  const full = { limit: async () => ({ success: false }) };
+  assert.equal((await get(resizer(), { IMAGES: store })).status, 200);
+  assert.equal((await get(resizer(), { IMAGES: store, IMAGE_LIMITER: full })).status, 429);
+  assert.equal((await get(resizer({ bucket: 'MINE' }), { MINE: store })).status, 200);
+});
+
+test('an entrypoint shares results through the cache in front of it', async () => {
+  const shared = new Map(), sent = [], made = [];
+  const resize = createResizer(load, wasm);
+  const worker = createImages((input, options) => { made.push(options); return resize(input, options); }, { entrypoint: 'Images' });
+  const visitors = [];
+  const env = {
+    IMAGES: { get: async name => files[name] && { size: files[name].length, body: new Blob([files[name]]).stream() } },
+    IMAGE_LIMITER: { limit: async ({ key }) => { visitors.push(key); return { success: key !== 'greedy' }; } },
+  };
+  // Stands in for Cloudflare, which answers from the cache or runs the export.
+  const Images = { async fetch(request, { cf }) {
+    sent.push(request);
+    const kept = shared.get(cf.cacheKey);
+    if (kept) return new Response(kept.clone().body, { headers: { ...Object.fromEntries(kept.headers), 'cf-cache-status': 'HIT' } });
+    const response = await worker.cached.fetch(request, env, ctx);
+    if (response.headers.get('cache-control') !== 'no-store') shared.set(cf.cacheKey, response.clone());
+    return response;
+  } };
+  const ctx = { exports: { Images }, waitUntil() { assert.fail('The local cache is not used as well'); } };
+  const ask = (address, { visitor = 'one', ...options } = {}) => worker.fetch(
+    new Request(new URL(address, 'https://images.example.com'), { ...options, headers: { 'cf-connecting-ip': visitor, authorization: 'x', ...options.headers } }),
+    env, ctx);
+
+  const head = await ask('/img/cover.jpg?width=80&format=auto', { method: 'HEAD', headers: chrome });
+  assert.equal(head.headers.get('x-result-cache'), 'MISS');
+  assert.equal(head.headers.get('x-engine'), 'COLD');
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  const again = await ask('/img/cover.jpg?junk=1&format=webp&width=80');
+  assert.equal(again.headers.get('x-result-cache'), 'HIT');
+  assert.equal(again.headers.get('x-engine'), null);
+  assert.equal((await info(again)).format, 'webp');
+  assert.equal(made.length, 1);
+  assert.deepEqual([...sent[0].headers.keys()].sort(), ['accept', 'cf-connecting-ip']);
+
+  assert.equal((await ask('/img/cover.jpg?width=90', { visitor: 'greedy' })).status, 429);
+  assert.equal((await ask('/img/none.jpg')).status, 404);
+  assert.equal(shared.size, 2); // the result and its original, but no errors
+  assert.deepEqual(visitors, ['one', 'greedy', 'one']);
+
+  const other = await ask('/img/cover.jpg?width=100');
+  assert.equal(other.headers.get('x-result-cache'), 'MISS');
+  assert.equal(other.headers.get('x-original-cache'), 'HIT');
+  // A visitor can't ask for the original itself.
+  const direct = await ask('/img/cover.jpg?width=80&format=webp', { headers: { 'x-original-name': 'cover.jpg' } });
+  assert.equal(direct.headers.get('content-type'), 'image/webp');
+});
+
+test('originals are read once per version, without making results last longer', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const reads = [];
+  const { get } = deploy({ maxAge: 100 }, { IMAGES: { get: async name => { reads.push(name); return { size: files[name].length, body: new Blob([files[name]]).stream() }; } } });
+  const age = response => response.headers.get('cache-control');
+  const first = await get('/img/cover.jpg?width=80');
+  assert.equal(first.headers.get('x-original-cache'), 'MISS');
+  assert.equal(age(first), 'public, max-age=100');
+  t.mock.timers.setTime(60_000);
+  const second = await get('/img/cover.jpg?width=90');
+  assert.equal(second.headers.get('x-original-cache'), 'HIT');
+  assert.equal(age(second), 'public, max-age=40');
+  assert.equal(reads.length, 1);
+  assert.equal((await get('/img/cover.jpg?width=90&v=2')).headers.get('x-original-cache'), 'MISS');
+  assert.equal(reads.length, 2);
+  const cached = await get('/img/cover.jpg?width=80');
+  assert.equal(cached.headers.get('x-original-cache'), null);
+});

@@ -1,0 +1,126 @@
+namespace thumb
+
+// Where to crop: around the faces, and then where there is most colour and detail. It looks at two small previews.
+
+/// The longest side of the preview to look for detail in.
+priv const SMALL: u32 = 96
+/// Faces need a larger one.
+priv const LARGER: u32 = 192
+
+/// A preview as `image.jpeg.Format.Preview` writes it, and the faces in it, in its pixels.
+priv struct Subject { rgb: Vec<u8>, faces: Vec<Face> }
+
+/// What a crop to width / height `ratio` cuts from a `w` x `h` preview: whether that is off the sides, how long the
+/// preview is that way, and how much of it the crop shows.
+priv fn cut(w: u64, h: u64, ratio: f64) -> (bool, u64, u64) {
+    let across = w.to_f64() / h.to_f64() > ratio
+    let shown = if across { h.to_f64() * ratio } else { w.to_f64() / ratio }
+    (across, if across { w } else { h }, std.num.max<u64>(1, std.f64.floor(shown + 0.5).to_u64()))
+}
+
+/// Whether a crop leaves out enough of a `w` x `h` image, as stored, for its place to matter.
+priv fn cuts(w: u32, h: u32, turn: u32, ratio: f64) -> bool {
+    let at = image.jpeg.place(w, h, preview_fit(SMALL), turn)
+    let (_, length, span) = if turn >= 5 { cut(at.h.to_u64(), at.w.to_u64(), ratio) } else { cut(at.w.to_u64(), at.h.to_u64(), ratio) }
+    span < length
+}
+
+priv fn preview_fit(size: u32) -> image.jpeg.Fit {
+    image.jpeg.Fit { width: size, height: size, cover: false, x: 0.5, y: 0.5, open: false, area: image.jpeg.WHOLE, enlarge: false }
+}
+
+priv fn subject(move small: Vec<u8>, larger: [u8]) -> Subject {
+    let scale = small[0].to_f64() / larger[0].to_f64()
+    let found = [Face { x: f.x * scale, y: f.y * scale, size: f.size * scale, count: f.count } for f in faces_in(larger)]
+    Subject { rgb: move small, faces: move found }
+}
+
+/// Where a face lies along the side a crop cuts, with some hair, chin and cheek.
+@derive(Copy)
+priv struct Spot { from: f64, to: f64, weight: f64 }
+
+/// The point to centre a crop to width / height `ratio` on.
+priv fn focus(s: view Subject, ratio: f64) -> (f64, f64) {
+    let rgb: [u8] = s.rgb
+    let w = rgb[0].to_u64()
+    let h = rgb[2].to_u64()
+    let (across, length, span) = cut(w, h, ratio)
+    if span >= length { return (0.5, 0.5) }
+    let spots: Vec<Spot> = []
+    for f in s.faces {
+        let middle = if across { f.x + f.size / 2.0 } else { f.y + f.size * 0.45 }
+        let half = std.num.min<f64>(f.size * (if across { 0.75 } else { 0.85 }), span.to_f64() / 2.0)
+        spots.push(Spot { from: std.num.max<f64>(0.0, middle - half), to: std.num.min<f64>(length.to_f64(), middle + half), weight: f.size })
+    }
+    // Faces come first: only the crops that show the most of them are scored.
+    let shown: Vec<f64> = []
+    let most: f64 = 0.0
+    for start in 0..length - span + 1 {
+        let sum: f64 = 0.0
+        for spot in spots {
+            let part = std.num.min<f64>(spot.to, (start + span).to_f64()) - std.num.max<f64>(spot.from, start.to_f64())
+            if part > 0.0 { sum += spot.weight * part }
+        }
+        shown.push(sum)
+        most = std.num.max<f64>(most, sum)
+    }
+    let seen = if across { Window { step: 3, cross: 3 * w, deep: h, counts: [0u32; 512], detail: 0 } }
+        else { Window { step: 3 * w, cross: 3, deep: w, counts: [0u32; 512], detail: 0 } }
+    for line in 0..span { slide(rgb, mut seen, line, line > 0, true) }
+    let area = (span * seen.deep).to_f64()
+    let best: f64 = 0.0
+    let center: f64 = 0.5
+    for start in 0..shown.len() {
+        if start > 0 {
+            slide(rgb, mut seen, start - 1, span > 1, false)
+            slide(rgb, mut seen, start + span - 1, span > 1, true)
+        }
+        if shown[start] < most * 0.98 { continue }
+        let at = (start.to_f64() + span.to_f64() / 2.0) / length.to_f64()
+        // Ties go to the crop nearest the middle.
+        let score = interest(seen, area) - 0.05 * std.f64.abs(at - 0.5)
+        if score > best { best = score; center = at }
+    }
+    if across { (center, 0.5) } else { (0.5, center) }
+}
+
+/// The colours and the contrast between neighbours in the lines of a preview that a crop shows. A line runs across the
+/// side that is cut. `step` leads from one line to the next, and `cross` along the `deep` pixels of one.
+priv struct Window { step: u64, cross: u64, deep: u64, counts: [u32; 512], detail: u32 }
+
+/// Adds `line` to the end of a window, or takes it off the start. `beside` counts its contrast with the one before
+/// or after it too, when the window shows that.
+@overflow(wrap)
+priv fn slide(rgb: [u8], mut seen: Window, line: u64, beside: bool, add: bool) {
+    let detail: u32 = 0
+    let first = 4 + line * seen.step
+    let other = if add { first - seen.step } else { first + seen.step }
+    for i in 0..seen.deep {
+        let at = i * seen.cross
+        if beside { detail += contrast(rgb, first + at, other + at) }
+        if i + 1 < seen.deep { detail += contrast(rgb, first + at, first + at + seen.cross) }
+        let color = (rgb[first + at] >> 5).to_u64() * 64 + (rgb[first + at + 1] >> 5).to_u64() * 8 + (rgb[first + at + 2] >> 5).to_u64()
+        seen.counts[color] = if add { seen.counts[color] + 1 } else { seen.counts[color] - 1 }
+    }
+    seen.detail = if add { seen.detail + detail } else { seen.detail - detail }
+}
+
+/// The colour entropy of the `area` pixels in a window, plus some for contrast, so that a flat border cannot win just
+/// by adding a colour.
+priv fn interest(seen: view Window, area: f64) -> f64 {
+    let score = seen.detail.to_f64() / (192.0 * area)
+    for n in seen.counts {
+        if n == 0 { continue }
+        let share = n.to_f64() / area
+        score -= share * std.f64.log2(share)
+    }
+    score
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn contrast(rgb: [u8], a: u64, b: u64) -> u32 {
+    let sum: u32 = 0
+    for c in 0..3u64 { sum += (rgb[a + c].to_i32() - rgb[b + c].to_i32()).abs().to_u32() }
+    sum
+}

@@ -1,0 +1,342 @@
+namespace image
+
+@inline
+@overflow(wrap)
+priv fn vp8_clip(value: i32) -> u8 {
+    if value < 0 { return 0 }
+    if value > 255 { return 255 }
+    value.to_u8()
+}
+
+/// The four by four block at `row`, column by column.
+@inline(always) @overflow(wrap)
+priv fn vp8_load4(ybr: [u8], row: u64) -> simd<u8, 16> {
+    vp8_turn4(vp8_u32x4_to_u8x16(std.simd.u32x4.from_array([std.bytes.load_u32_le(ybr, row), std.bytes.load_u32_le(ybr, row + 32),
+        std.bytes.load_u32_le(ybr, row + 64), std.bytes.load_u32_le(ybr, row + 96)])))
+}
+
+@inline @overflow(wrap) priv fn vp8_store16(mut dst: [u8], at: u64, v: simd<u8, 16>) { std.simd.u8x16.store(v, mut dst, at) }
+@inline @overflow(wrap) priv fn vp8_store64(mut dst: [u8], at: u64, v: u64) { std.bytes.store_u64_le_slice(mut dst, at, v) }
+@inline(always) @overflow(wrap) priv fn vp8_fill_ybr(mut ybr: [u8], base: u64, size: u32, val: u8) {
+    if size == 16 { let v = std.simd.u8x16.splat(val); for j in 0..16u64 { vp8_store16(mut ybr, base + (j << 5), v) } }
+    else { let w = val.to_u64() * 0x0101_0101_0101_0101; for j in 0..8u64 { vp8_store64(mut ybr, base + (j << 5), w) } }
+}
+
+@overflow(wrap)
+priv fn vp8_predict_large(mode: u32, size: u32, y: u32, x: u32, mut dec: Vp8Decoder) {
+    let base = (y.to_u64() << 5) + x.to_u64()
+    if mode == 12 { vp8_fill_ybr(mut dec.ybr, base, size, 128); return }
+    if size == 16 {
+        if mode == 2 { let v = std.simd.u8x16.load(dec.ybr, base - 32); for j in 0..16u64 { vp8_store16(mut dec.ybr, base + (j << 5), v) } }
+        else if mode == 3 { for j in 0..16u64 { let r = base + (j << 5); let v = std.simd.u8x16.splat(dec.ybr[r - 1]); vp8_store16(mut dec.ybr, r, v) } }
+        else if mode == 1 {
+            let tv = std.simd.i16x16.widen_u8(std.simd.u8x16.load(dec.ybr, base - 32)) - std.simd.i16x16.splat(dec.ybr[base - 33].to_i16())
+            let ml = std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128])
+            let mh = std.simd.u8x16.from_array([128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14])
+            let tmp = [0u8; 32]
+            for j in 0..16u64 {
+                let r = base + (j << 5); let c = std.simd.i16x16.min(std.simd.i16x16.max(tv + std.simd.i16x16.splat(dec.ybr[r - 1].to_i16()), std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255))
+                std.simd.i16x16.store(c, mut tmp, 0)
+                vp8_store16(mut dec.ybr, r, std.simd.u8x16.swizzle(std.simd.u8x16.load(tmp, 0), ml) | std.simd.u8x16.swizzle(std.simd.u8x16.load(tmp, 16), mh))
+            }
+        } else {
+            let sum = if mode == 0 { 16u32 } else { 8u32 }
+            if mode != 10 { sum += std.simd.i16x16.reduce_add(std.simd.i16x16.widen_u8(std.simd.u8x16.load(dec.ybr, base - 32))).to_u32() }
+            if mode != 11 { for j in 0..16u64 { sum += dec.ybr[base + (j << 5) - 1].to_u32() } }
+            vp8_fill_ybr(mut dec.ybr, base, 16, (sum >> (if mode == 0 { 5u32 } else { 4u32 })).to_u8())
+        }
+        return
+    }
+    if mode == 2 { let w = std.bytes.load_u64_le(dec.ybr, base - 32); for j in 0..8u64 { vp8_store64(mut dec.ybr, base + (j << 5), w) } }
+    else if mode == 3 { for j in 0..8u64 { let r = base + (j << 5); let w = dec.ybr[r - 1].to_u64() * 0x0101_0101_0101_0101; vp8_store64(mut dec.ybr, r, w) } }
+    else if mode == 1 {
+        let tw = std.bytes.load_u64_le(dec.ybr, base - 32)
+        let tv = std.simd.i16x8.from_array([(tw & 255).to_i16(), ((tw >> 8) & 255).to_i16(), ((tw >> 16) & 255).to_i16(), ((tw >> 24) & 255).to_i16(),
+            ((tw >> 32) & 255).to_i16(), ((tw >> 40) & 255).to_i16(), ((tw >> 48) & 255).to_i16(), ((tw >> 56) & 255).to_i16()]) - std.simd.i16x8.splat(dec.ybr[base - 33].to_i16())
+        let ml = std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128])
+        let tmp = [0u8; 16]
+        for j in 0..8u64 {
+            let r = base + (j << 5); let c = std.simd.i16x8.min(std.simd.i16x8.max(tv + std.simd.i16x8.splat(dec.ybr[r - 1].to_i16()), std.simd.i16x8.splat(0)), std.simd.i16x8.splat(255))
+            std.simd.i16x8.store(c, mut tmp, 0); std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(tmp, 0), ml), mut tmp, 0)
+            vp8_store64(mut dec.ybr, r, std.bytes.load_u64_le(tmp, 0))
+        }
+    } else {
+        let sum = if mode == 0 { 8u32 } else { 4u32 }
+        if mode != 10 { for i in 0..8u64 { sum += dec.ybr[base - 32 + i].to_u32() } }
+        if mode != 11 { for j in 0..8u64 { sum += dec.ybr[base + (j << 5) - 1].to_u32() } }
+        vp8_fill_ybr(mut dec.ybr, base, 8, (sum >> (if mode == 0 { 4u32 } else { 3u32 })).to_u8())
+    }
+}
+
+/// Where the samples of each mode from the third on come from: a lane of the edge smoothed over three samples,
+/// or with the top bit set over two.
+priv const VP8_SPREAD4: [u8; 128] = [
+    5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8,
+    3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0,
+    4, 3, 2, 1, 5, 4, 3, 2, 6, 5, 4, 3, 7, 6, 5, 4,
+    132, 4, 3, 2, 133, 5, 132, 4, 134, 6, 133, 5, 135, 7, 134, 6,
+    6, 7, 8, 9, 7, 8, 9, 10, 8, 9, 10, 11, 9, 10, 11, 12,
+    133, 6, 134, 7, 134, 7, 135, 8, 135, 8, 136, 9, 136, 9, 10, 11,
+    131, 130, 129, 128, 4, 3, 2, 1, 5, 131, 130, 129, 6, 4, 3, 2,
+    130, 129, 128, 143, 2, 1, 0, 143, 129, 128, 143, 143, 1, 0, 143, 143,
+]
+
+/// Half the difference of each pair of samples, rounded down.
+@inline(always) @overflow(wrap)
+priv fn vp8_half_apart(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { ((a ^ b) >> std.simd.u8x16.splat(1)) & std.simd.u8x16.splat(127) }
+
+/// The prediction for the four by four block at `row`, column by column. One table serves the directions, because they are too
+/// hard to foresee for a branch.
+@inline(always) @overflow(wrap)
+priv fn vp8_predict4(mode: u32, row: u64, dec: view Vp8Decoder) -> simd<u8, 16> {
+    let top = std.bytes.load_u64_le(dec.ybr, row - 33)
+    let left = dec.ybr[row + 95].to_u64() | (dec.ybr[row + 63].to_u64() << 8) | (dec.ybr[row + 31].to_u64() << 16) | (dec.ybr[row - 1].to_u64() << 24)
+    if mode == 0 {
+        let both = left | (top >> 8 << 32)
+        let pairs = (both & 0x00ff_00ff_00ff_00ff) + ((both >> 8) & 0x00ff_00ff_00ff_00ff)
+        return std.simd.u8x16.splat((((pairs * 0x0001_0001_0001_0001) >> 48) + 4 >> 3).to_u8())
+    }
+    if mode == 1 {
+        let near = vp8_pair64(top, left)
+        let over = std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(near, std.simd.u8x16.from_array([1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4])))
+        let beside = std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(near, std.simd.u8x16.from_array([11, 10, 9, 8, 11, 10, 9, 8, 11, 10, 9, 8, 11, 10, 9, 8])))
+        return vp8_pack8_16(over + beside - std.simd.i16x16.splat((top & 255).to_i16()))
+    }
+    // Bottom left to top right, with each end twice over.
+    let last = dec.ybr[row - 25].to_u64()
+    let edge = vp8_pair64(left | (top << 32), (top >> 32) | (last << 32) | (last << 40) | (left << 56))
+    let before = std.simd.u8x16.alignr(edge, edge, 15)
+    let after = std.simd.u8x16.alignr(edge, edge, 1)
+    let two = (edge | after) - vp8_half_apart(edge, after)
+    let mean = (before & after) + vp8_half_apart(before, after)
+    let three = (edge | mean) - vp8_half_apart(edge, mean)
+    let from = std.simd.u8x16.load(VP8_SPREAD4, (mode.to_u64() - 2 & 7) * 16)
+    std.simd.u8x16.swizzle(three, from) | std.simd.u8x16.swizzle(two, from ^ std.simd.u8x16.splat(128))
+}
+
+@inline(always)
+priv fn vp8_pair64(lo: u64, hi: u64) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut t, 0, lo)
+    std.bytes.store_u64_le_slice(mut t, 8, hi)
+    std.simd.u8x16.load(t, 0)
+}
+
+@overflow(wrap)
+@inline
+priv fn vp8_check_pred(mbx: u32, mby: u32, mode: u32) -> u32 {
+    if mode != 0 { return mode }
+    if mbx == 0 && mby == 0 { return 12 }
+    if mbx == 0 { return 11 }
+    if mby == 0 { return 10 }
+    0
+}
+
+/// The last column of a block `size` across becomes the one left of the next, for four rows. Written out, because
+/// loops this short are not unrolled when building for size.
+@inline(always) @overflow(wrap)
+priv fn vp8_carry4(mut ybr: [u8], row: u64, size: u64) {
+    ybr[row + 7] = ybr[row + size + 7]
+    ybr[row + 39] = ybr[row + size + 39]
+    ybr[row + 71] = ybr[row + size + 71]
+    ybr[row + 103] = ybr[row + size + 103]
+}
+
+@inline(always) @overflow(wrap)
+priv fn vp8_prepare_ybr_left(mbx: u32, mut dec: Vp8Decoder) {
+    if mbx == 0 {
+        for y in 0..26u32 {
+            dec.ybr[(y.to_u64() << 5) + 7] = 0x81
+            if y >= 17 { dec.ybr[(y.to_u64() << 5) + 23] = 0x81 }
+        }
+    } else {
+        dec.ybr[7] = dec.ybr[23]
+        for y in 0..4u64 { vp8_carry4(mut dec.ybr, 32 + (y << 7), 16) }
+        dec.ybr[551] = dec.ybr[559]
+        dec.ybr[567] = dec.ybr[575]
+        for y in 0..2u64 {
+            vp8_carry4(mut dec.ybr, 576 + (y << 7), 8)
+            vp8_carry4(mut dec.ybr, 592 + (y << 7), 8)
+        }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn vp8_prepare_ybr_top(mbx: u32, has_top: bool, top_y: [u8], top_cb: [u8], top_cr: [u8], mut dec: Vp8Decoder) {
+    if !has_top {
+        vp8_prepare_ybr_left(mbx, mut dec)
+        for x in 7..28u32 { dec.ybr[x.to_u64()] = 0x7f }
+        for x in 7..16u32 { dec.ybr[17 * 32 + x.to_u64()] = 0x7f }
+        for x in 23..32u32 { dec.ybr[17 * 32 + x.to_u64()] = 0x7f }
+    } else {
+        let prev = mbx.to_u64() * 16
+        let cprev = mbx.to_u64() * 8
+        if top_y.len() < 16 || prev > top_y.len() - 16
+            || top_cb.len() < 8 || cprev > top_cb.len() - 8
+            || top_cr.len() < 8 || cprev > top_cr.len() - 8 { return }
+        vp8_prepare_ybr_left(mbx, mut dec)
+        std.simd.u8x16.store(std.simd.u8x16.load(top_y, prev), mut dec.ybr, 8)
+        std.bytes.store_u64_le_slice(mut dec.ybr, 17 * 32 + 8, std.bytes.load_u64_le(top_cb, cprev))
+        std.bytes.store_u64_le_slice(mut dec.ybr, 17 * 32 + 24, std.bytes.load_u64_le(top_cr, cprev))
+        let top_right = if mbx + 1 == dec.mbw || top_y.len() < 20 || prev > top_y.len() - 20 {
+            top_y[prev + 15].to_u32() * 0x0101_0101
+        } else {
+            std.bytes.load_u32_le(top_y, prev + 16)
+        }
+        std.bytes.store_u32_le_slice(mut dec.ybr, 24, top_right)
+    }
+    let tr = std.bytes.load_u32_le(dec.ybr, 24)
+    std.bytes.store_u32_le_slice(mut dec.ybr, 4 * 32 + 24, tr)
+    std.bytes.store_u32_le_slice(mut dec.ybr, 8 * 32 + 24, tr)
+    std.bytes.store_u32_le_slice(mut dec.ybr, 12 * 32 + 24, tr)
+}
+
+@inline(always)
+priv fn vp8_i32x4_to_u32x4(v: simd<i32, 4>) -> simd<u32, 4> { let t = [0u8; 16]; std.simd.i32x4.store(v, mut t, 0); std.simd.u32x4.load(t, 0) }
+
+@inline(always)
+pub fn transpose4(a: simd<i32, 4>, b: simd<i32, 4>, c: simd<i32, 4>, d: simd<i32, 4>) -> (simd<i32, 4>, simd<i32, 4>, simd<i32, 4>, simd<i32, 4>) {
+    let (a0, b0) = vp8_swap_words(vp8_i32x4_to_u32x4(a), vp8_i32x4_to_u32x4(b))
+    let (c0, d0) = vp8_swap_words(vp8_i32x4_to_u32x4(c), vp8_i32x4_to_u32x4(d))
+    let (o0, o2) = vp8_swap_halves(a0, c0)
+    let (o1, o3) = vp8_swap_halves(b0, d0)
+    (o0, o1, o2, o3)
+}
+
+/// The low halves of `a` and `b`, and their high halves.
+@inline(always)
+priv fn vp8_swap_halves(a: simd<u32, 4>, b: simd<u32, 4>) -> (simd<i32, 4>, simd<i32, 4>) {
+    let x = vp8_u32x4_to_u8x16(a); let y = vp8_u32x4_to_u8x16(b)
+    let t = [0u8; 32]
+    std.simd.u8x16.store(std.simd.u8x16.alignr(std.simd.u8x16.alignr(x, x, 8), y, 8), mut t, 0)
+    std.simd.u8x16.store(std.simd.u8x16.alignr(x, std.simd.u8x16.alignr(y, y, 8), 8), mut t, 16)
+    (std.simd.i32x4.load(t, 0), std.simd.i32x4.load(t, 16))
+}
+
+/// The top halves of the products of the lanes' top halves and `k`, left in the top halves.
+@inline(always)
+priv fn vp8_mul_top(v: simd<i32, 4>, k: i16) -> simd<i32, 4> {
+    let t = [0u8; 16]; std.simd.i32x4.store(v, mut t, 0)
+    std.simd.i16x8.madd(std.simd.i16x8.load(t, 0), std.simd.i16x8.from_array([0, k, 0, k, 0, k, 0, k])) & std.simd.i32x4.splat(-65536)
+}
+
+/// One pass of the inverse transform on 16-bit numbers held in the top halves of the lanes, where they wrap
+/// as they do in libwebp's 16-bit lanes. `35468 = 65536 - 30068`, so `(x * 35468) >> 16 == x + ((x * -30068) >> 16)`
+/// keeps both constants in signed `i16`.
+@inline(always) @overflow(wrap)
+priv fn vp8_butterfly4(x0: simd<i32, 4>, x1: simd<i32, 4>, x2: simd<i32, 4>, x3: simd<i32, 4>) -> (simd<i32, 4>, simd<i32, 4>, simd<i32, 4>, simd<i32, 4>) {
+    let a = x0 + x2; let b = x0 - x2
+    let c = x1 + vp8_mul_top(x1, -30068) - vp8_mul_top(x3, 20091) - x3
+    let d = vp8_mul_top(x1, 20091) + x1 + x3 + vp8_mul_top(x3, -30068)
+    (a + d, b + c, b - c, a - d)
+}
+
+/// Adds the samples for coefficients in the top halves of the lanes to `pred`, which goes column by column.
+@inline(always) @overflow(wrap)
+priv fn vp8_idct(c: [simd<i32, 4>; 4], pred: simd<u8, 16>) -> simd<u8, 16> {
+    let (a0, a1, a2, a3) = vp8_butterfly4(c[0], c[1], c[2], c[3])
+    let (b0, b1, b2, b3) = transpose4(a0, a1, a2, a3)
+    let (d0, d1, d2, d3) = vp8_butterfly4(b0 + vp8_lanes4(4 << 16), b1, b2, b3)
+    let n = vp8_lanes4(19)
+    vp8_pack8_16(std.simd.i16x16.widen_u8(pred) + vp8_narrow4([d0 >> n, d1 >> n, d2 >> n, d3 >> n]))
+}
+
+/// Adds the samples for a first coefficient on its own to `pred`.
+@inline(always) @overflow(wrap)
+priv fn vp8_idct_dc(first: i32, pred: simd<u8, 16>) -> simd<u8, 16> {
+    vp8_pack8_16(std.simd.i16x16.widen_u8(pred) + std.simd.i16x16.splat(((first + 4) >> 3).to_i16()))
+}
+
+/// Eight coefficients from `at`, in the top halves of the lanes.
+@inline(always)
+priv fn vp8_top8(coeff: [i16], at: u64) -> (simd<i32, 4>, simd<i32, 4>) {
+    let t = [0u8; 48]
+    std.simd.i16x8.store(std.simd.i16x8.load_slice(coeff, at), mut t, 0)
+    let v = std.simd.u8x16.load(t, 0)
+    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, std.simd.u8x16.from_array([128, 128, 0, 1, 128, 128, 2, 3, 128, 128, 4, 5, 128, 128, 6, 7])), mut t, 16)
+    std.simd.u8x16.store(std.simd.u8x16.swizzle(v, std.simd.u8x16.from_array([128, 128, 8, 9, 128, 128, 10, 11, 128, 128, 12, 13, 128, 128, 14, 15])), mut t, 32)
+    (std.simd.i32x4.load(t, 16), std.simd.i32x4.load(t, 32))
+}
+
+/// Whether block `n` has more to it than its prediction.
+@inline(always) @overflow(wrap)
+priv fn vp8_changes(n: u32, dec: view Vp8Decoder) -> bool { (dec.nz_ac_mask | dec.nz_dc_mask) & (1u32 << n) != 0 }
+
+/// Block `n`'s samples on top of its prediction.
+@inline(always) @overflow(wrap)
+priv fn vp8_add_block(n: u32, pred: simd<u8, 16>, dec: view Vp8Decoder) -> simd<u8, 16> {
+    let at = n.to_u64() * 16
+    if dec.nz_ac_mask & (1u32 << n) == 0 { return vp8_idct_dc(dec.coeff[at].to_i32(), pred) }
+    let (a, b) = vp8_top8(dec.coeff, at)
+    let (c, d) = vp8_top8(dec.coeff, at + 8)
+    vp8_idct([a, b, c, d], pred)
+}
+
+@overflow(wrap)
+priv fn vp8_inverse_wht(mut dec: Vp8Decoder) fails { Error } {
+    let m = [0i32; 16]
+    for i in 0..4u32 {
+        let a0 = dec.coeff[384 + i].to_i32() + dec.coeff[384 + 12 + i].to_i32()
+        let a1 = dec.coeff[384 + 4 + i].to_i32() + dec.coeff[384 + 8 + i].to_i32()
+        let a2 = dec.coeff[384 + 4 + i].to_i32() - dec.coeff[384 + 8 + i].to_i32()
+        let a3 = dec.coeff[384 + i].to_i32() - dec.coeff[384 + 12 + i].to_i32()
+        m[i] = a0 + a1
+        m[8 + i] = a0 - a1
+        m[4 + i] = a3 + a2
+        m[12 + i] = a3 - a2
+    }
+    let out: u32 = 0
+    for i in 0..4u32 {
+        let dc = m[i * 4] + 3
+        let a0 = dc + m[3 + i * 4]
+        let a1 = m[1 + i * 4] + m[2 + i * 4]
+        let a2 = m[1 + i * 4] - m[2 + i * 4]
+        let a3 = dc - m[3 + i * 4]
+        dec.coeff[out] = vp8_checked_i16((a0 + a1) >> 3)?
+        dec.coeff[out + 16] = vp8_checked_i16((a3 + a2) >> 3)?
+        dec.coeff[out + 32] = vp8_checked_i16((a0 - a1) >> 3)?
+        dec.coeff[out + 48] = vp8_checked_i16((a3 - a2) >> 3)?
+        out += 64
+    }
+}
+
+@overflow(wrap)
+priv fn vp8_reconstruct_macroblock(mbx: u32, mby: u32, mut dec: Vp8Decoder) {
+    if dec.use_pred_y16 { vp8_predict_large(vp8_check_pred(mbx, mby, dec.pred_y16), 16, 1, 8, mut dec) }
+    for n in 0..16u32 {
+        let row = 40 + ((n >> 2) * 128 + (n & 3) * 4).to_u64()
+        let changes = vp8_changes(n, dec)
+        if dec.use_pred_y16 && !changes { continue }
+        let block = if dec.use_pred_y16 { vp8_load4(dec.ybr, row) } else { vp8_predict4(dec.pred_y4[n.to_u64()].to_u32(), row, dec) }
+        vp8_store4(if changes { vp8_add_block(n, block, dec) } else { block }, mut dec.ybr, row, 32)
+    }
+    let pred = vp8_check_pred(mbx, mby, dec.pred_c8)
+    vp8_predict_large(pred, 8, 18, 8, mut dec)
+    vp8_predict_large(pred, 8, 18, 24, mut dec)
+    if (dec.nz_ac_mask | dec.nz_dc_mask) >> 16 == 0 { return }
+    for n in 0..8u32 {
+        let row = 584 + (((n >> 1) & 1) * 128 + (n >> 2) * 16 + (n & 1) * 4).to_u64()
+        if vp8_changes(16 + n, dec) { vp8_store4(vp8_add_block(16 + n, vp8_load4(dec.ybr, row), dec), mut dec.ybr, row, 32) }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn vp8_store_macroblock_at(y_base: u64, c_base: u64, mut dec: Vp8Decoder) {
+    let ys = dec.y_stride.to_u64()
+    let cs = dec.c_stride.to_u64()
+    if dec.y.len() < 16 || ys > (dec.y.len() - 16) / 15 || y_base > dec.y.len() - 16 - 15 * ys { return }
+    if dec.cb.len() < 8 || cs > (dec.cb.len() - 8) / 7 || c_base > dec.cb.len() - 8 - 7 * cs { return }
+    if dec.cr.len() < 8 || cs > (dec.cr.len() - 8) / 7 || c_base > dec.cr.len() - 8 - 7 * cs { return }
+    let yv = dec.y.view_of_mut()
+    for y in 0..16u64 { let v = std.simd.u8x16.load(dec.ybr, ((y + 1) << 5) + 8); vp8_store16(mut yv, y_base + y * ys, v) }
+    let cbv = dec.cb.view_of_mut()
+    for y in 0..8u64 {
+        let wb = std.bytes.load_u64_le(dec.ybr, ((y + 18) << 5) + 8)
+        vp8_store64(mut cbv, c_base + y * cs, wb)
+    }
+    let crv = dec.cr.view_of_mut()
+    for y in 0..8u64 {
+        let wr = std.bytes.load_u64_le(dec.ybr, ((y + 18) << 5) + 24)
+        vp8_store64(mut crv, c_base + y * cs, wr)
+    }
+}

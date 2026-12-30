@@ -1,0 +1,133 @@
+# @micrograph/cloudflare
+
+A Cloudflare Worker that resizes images from an R2 bucket when a page asks for them, and caches the results. Part of
+[Micrograph](https://micrograph.dev).
+
+```sh
+npm install @micrograph/cloudflare
+```
+
+```js
+import { resizer } from '@micrograph/cloudflare';
+
+export default resizer();
+```
+
+Bind the bucket as `IMAGES` in `wrangler.jsonc`:
+
+```jsonc
+"r2_buckets": [{ "binding": "IMAGES", "bucket_name": "my-images" }]
+```
+
+```sh
+npx wrangler r2 bucket create my-images --location oc   # oc is Oceania, pick the region nearest you
+npx wrangler r2 object put my-images/holiday/beach.jpg --file beach.jpg --remote
+```
+
+```html
+<img src="https://images.example.com/img/holiday/beach.jpg?width=800&format=auto" alt="">
+```
+
+- Use a custom domain, because Cloudflare does not cache on workers.dev.
+- Resizing takes more CPU than the free plan allows, so it needs Workers Paid.
+- Images can be up to 25 MiB.
+
+The components for [React](https://micrograph.dev/docs/react/) and
+[Vue](https://micrograph.dev/docs/vue/) write these addresses for you.
+
+## Addresses
+
+| Option | Purpose |
+| --- | --- |
+| `width`, `height` | Pixels. Both together crop to that shape |
+| `size` | Fits the image in a square instead. Default 800 |
+| `fit` | `cover` (default with both sides) or `inside` |
+| `position` | `smart`, `center`, an edge, a corner such as `top-left`, or `0.5,0.2` |
+| `dpr` | Multiplies the size for dense screens |
+| `quality` | 1 to 100, default 80 |
+| `format` | `jpeg` (default), `webp`, `png` or `auto` |
+| `v` | The image's version |
+
+No side goes over 2000 pixels, and images are never enlarged.
+
+`format=auto` gives WebP to browsers that say they read it. Others get PNG if the image has transparency, or JPEG.
+
+A result is kept for a day, by browsers and by Cloudflare. An address with a version, such as `&v=2`, is kept for a year. To
+show a replaced image at once, upload it first and then change its version. Originals are kept for a day as well, so another
+size of the same image does not read the bucket again.
+
+## Settings
+
+```js
+export default resizer({
+  widths: [400, 800, 1200, 1600],
+  signingKeyBinding: 'SIGNING_KEY',
+});
+```
+
+| Setting | Purpose |
+| --- | --- |
+| `widths` | The only sizes to make. Others are rounded up to the next one, and the height of a crop follows |
+| `signingKeyBinding` | Name of the Worker secret that holds the key. Only addresses signed with that key work |
+| `bucket` | Name of the bucket's binding. Default `IMAGES` |
+| `limiter` | Name of a rate limit's binding. Default `IMAGE_LIMITER`, used if it exists |
+| `path` | Where addresses start. Default `/img` |
+| `host` | Your domain. Addresses on workers.dev then redirect to it |
+| `maxAge` | Seconds to keep a result without a version. Default one day. 0 keeps nothing |
+| `entrypoint` | Name of the export that makes results, to share them between Cloudflare's locations |
+
+### Share results between locations
+
+By default each Cloudflare location keeps its own results. With
+[Workers Cache](https://developers.cloudflare.com/workers/cache/) they share them, and visitors who ask for the same new
+result at once wait for a single resize. It needs Wrangler 4.107 or later:
+
+```js
+const images = resizer({ entrypoint: 'Images' });
+export default images;
+export const Images = images.cached;
+```
+
+```jsonc
+"cache": { "enabled": false, "cross_version_cache": true },
+"exports": { "Images": { "type": "worker", "cache": { "enabled": true } } }
+```
+
+### Who can use it
+
+It only reads its own bucket. Anyone who knows an image's name can see it, at any size. To limit the work others can cause:
+
+- Set `widths` to the sizes your pages use. For an image shown at a fixed width, include that width and twice it.
+  Give `createImage` or `createMicrograph` the same `widths`, so that browsers are told the size they get.
+- Add a [rate limit](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) named `IMAGE_LIMITER`. It counts
+  each visitor's new results, not cached ones.
+- Sign the addresses, so that only those your site made will work:
+
+```sh
+npx wrangler secret put SIGNING_KEY   # paste a long random value
+npm install @micrograph/core
+```
+
+```js
+import { createImage } from '@micrograph/react';
+import { signedUrls } from '@micrograph/core/sign';
+
+export const Image = createImage({
+  provider: signedUrls({ endpoint: 'https://images.example.com/img', signingKey: process.env.SIGNING_KEY }),
+});
+```
+
+Sign only on a server, in pages or server components that are not rendered again in the browser. The key must never reach the
+browser. In a Worker, signing needs the `nodejs_compat` flag.
+
+## In a Worker you already have
+
+```js
+const images = resizer();
+export default {
+  fetch(request, env, ctx) {
+    if (new URL(request.url).pathname.startsWith('/img/')) return images.fetch(request, env, ctx);
+    return new Response('The rest of your site');
+  },
+};
+```

@@ -1,0 +1,505 @@
+---
+import { getCollection } from 'astro:content';
+import type { MarkdownHeading } from 'astro';
+import Base from './Base.astro';
+
+interface Props {
+  title: string;
+  description: string;
+  currentPath: string;
+  headings: MarkdownHeading[];
+}
+
+const { title, description, currentPath, headings } = Astro.props;
+const sections = headings.filter((heading) => heading.depth === 2);
+const allDocs = (await getCollection('docs')).sort((a, b) => a.data.order - b.data.order);
+
+const groupNames = ['Start', 'Integrations', 'Other languages', 'Internals'] as const;
+const docPath = (id: string) => (id === 'install' ? '/docs' : `/docs/${id}`);
+
+const groups = groupNames.map((name) => ({
+  name,
+  items: allDocs
+    .filter((entry) => entry.data.group === name)
+    .map((entry) => ({
+      path: docPath(entry.id),
+      nav: entry.data.nav,
+    })),
+}));
+
+const flat = groups.flatMap((g) => g.items);
+const currentGroup = groups.find((g) => g.items.some((item) => item.path === currentPath));
+const idx = flat.findIndex((item) => item.path === currentPath);
+const prev = idx > 0 ? flat[idx - 1] : null;
+const next = idx >= 0 && idx < flat.length - 1 ? flat[idx + 1] : null;
+const pageTitle = currentPath === '/docs' ? 'Micrograph Docs' : `${title} | Micrograph Docs`;
+const slug = currentPath === '/docs' ? 'install' : currentPath.replace(/^\/docs\//, '');
+const canonicalUrl = currentPath === '/docs' ? 'https://micrograph.dev/docs/' : `https://micrograph.dev/docs/${slug}/`;
+const markdownPath = `/docs/${slug}.md`;
+const currentEntry = allDocs.find((e) => e.id === slug);
+const jsonLd = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'TechArticle',
+    headline: title,
+    description,
+    url: canonicalUrl,
+    inLanguage: 'en',
+    isPartOf: { '@type': 'WebSite', name: 'Micrograph', url: 'https://micrograph.dev' },
+    publisher: { '@type': 'Organization', name: 'Micrograph', url: 'https://micrograph.dev' },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Micrograph', item: 'https://micrograph.dev/' },
+      { '@type': 'ListItem', position: 2, name: 'Docs', item: 'https://micrograph.dev/docs/' },
+      ...(currentPath !== '/docs' && currentEntry
+        ? [{ '@type': 'ListItem', position: 3, name: currentEntry.data.nav, item: canonicalUrl }]
+        : []),
+    ],
+  },
+];
+---
+<Base title={pageTitle} description={description} here="/docs" canonicalPath={canonicalUrl} markdownPath={markdownPath} jsonLd={jsonLd}>
+  <main id="sheet" class="docs-shell">
+    <canvas id="field" aria-hidden="true"></canvas>
+    <div class="docs-layout">
+      <nav class="toc" aria-label="Documentation">
+        <button class="toc-toggle" type="button" aria-expanded="false" aria-controls="toc-list">
+          <span class="toc-where">{currentGroup?.name}</span>
+          <span class="toc-page">{idx >= 0 ? flat[idx].nav : title}</span>
+          <svg viewBox="0 0 7 4" width="21" height="12" shape-rendering="crispEdges" aria-hidden="true">
+            <path d="M0 0h1v1h1v1h1v1h1v-1h1v-1h1v-1h1v1h-1v1h-1v1h-1v1h-1v-1h-1v-1h-1v-1h-1z" fill="currentColor" />
+          </svg>
+        </button>
+        <div class="toc-list" id="toc-list">
+          {groups.map((group) => (
+            <div class="toc-group">
+              <p class="toc-title">{group.name}</p>
+              {group.items.map((item) => (
+                <a href={`${item.path}/`} aria-current={item.path === currentPath ? 'page' : undefined}>
+                  {item.nav}
+                </a>
+              ))}
+            </div>
+          ))}
+        </div>
+      </nav>
+      <article class="content">
+        <header class="doc-header">
+          <h1>{title}</h1>
+          <p class="lead">{description}</p>
+        </header>
+        {sections.length > 4 && (
+          <nav class="sections" aria-label="On this page">
+            <span>On this page</span>
+            {sections.map((heading) => <a href={`#${heading.slug}`}>{heading.text}</a>)}
+          </nav>
+        )}
+        <slot />
+        <div class="organic-rule" aria-hidden="true"></div>
+        <nav class="pager" aria-label="Adjacent pages">
+          {prev ? (
+            <a class="pager-prev" href={`${prev.path}/`}>
+              <span>Previous</span>
+              <strong>{prev.nav}</strong>
+            </a>
+          ) : (
+            <span />
+          )}
+          {next && (
+            <a class="pager-next" href={`${next.path}/`}>
+              <span>Next</span>
+              <strong>{next.nav}</strong>
+            </a>
+          )}
+        </nav>
+      </article>
+    </div>
+  </main>
+  <script is:inline>
+    for (const pre of document.querySelectorAll('.content pre')) {
+      pre.tabIndex = 0;
+      if (pre.nextElementSibling?.classList.contains('copy')) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'code';
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      const more = () => wrap.classList.toggle('more', pre.scrollWidth - pre.clientWidth - pre.scrollLeft > 2);
+      pre.addEventListener('scroll', more, { passive: true });
+      new ResizeObserver(more).observe(pre);
+      document.fonts.ready.then(more);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'copy';
+      button.textContent = 'Copy';
+      button.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(pre.textContent);
+          button.textContent = 'Copied';
+        } catch {
+          getSelection().selectAllChildren(pre);
+          button.textContent = 'Selected';
+        }
+        setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+      };
+      wrap.appendChild(button);
+    }
+    for (const heading of document.querySelectorAll('.content :is(h2, h3)[id]')) {
+      const link = document.createElement('a');
+      link.className = 'anchor';
+      link.href = '#' + heading.id;
+      link.setAttribute('aria-label', 'Copy link to ' + heading.textContent.trim());
+      link.textContent = '#';
+      link.onclick = async (e) => {
+        e.preventDefault();
+        const url = new URL('#' + heading.id, location.href).href;
+        history.replaceState(null, '', '#' + heading.id);
+        try {
+          await navigator.clipboard.writeText(url);
+          link.textContent = 'Copied';
+          link.classList.add('copied');
+          setTimeout(() => { link.textContent = '#'; link.classList.remove('copied'); }, 1500);
+        } catch {}
+      };
+      heading.appendChild(link);
+    }
+    // Phones put a long name above its description instead of beside it.
+    for (const table of document.querySelectorAll('.content table')) {
+      if ([...table.querySelectorAll('tbody td:first-child')].some((cell) => cell.textContent.length > 16)) table.className = 'long';
+    }
+    // On a short window, keep the current page in sight in the list.
+    const list = document.querySelector('.toc'), current = list.querySelector('[aria-current]');
+    if (current && current.offsetTop + current.offsetHeight > list.clientHeight) list.scrollTop = current.offsetTop - list.clientHeight / 2;
+    // Small screens show the list of pages when the bar above the page is tapped.
+    const toc = document.querySelector('.toc'), toggle = toc.querySelector('.toc-toggle');
+    const open = (yes) => toggle.setAttribute('aria-expanded', yes);
+    const isOpen = () => toggle.getAttribute('aria-expanded') === 'true';
+    toggle.onclick = () => open(!isOpen());
+    toc.addEventListener('click', (e) => { if (e.target.closest('a')) open(false); });
+    toc.addEventListener('focusout', (e) => { if (e.relatedTarget && !toc.contains(e.relatedTarget)) open(false); });
+    addEventListener('pointerdown', (e) => { if (!toc.contains(e.target)) open(false); });
+    addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !isOpen()) return;
+      open(false);
+      toggle.focus();
+    });
+  </script>
+  <script type="module" src="/smear.js"></script>
+</Base>
+
+<style is:global>
+  @font-face {
+    font-family: "Geist Mono Highlight";
+    src: url("/fonts/GeistMonoHighlight.woff2") format("woff2");
+    font-display: swap;
+  }
+  .docs-shell {
+    --gutter: max(6vw, 20px);
+    --slab: #170b0e;
+    position: relative;
+    isolation: isolate;
+    overflow: clip;
+    padding: clamp(88px, 8vw, 112px) var(--gutter) clamp(64px, 8vw, 112px);
+  }
+  #field { position: absolute; z-index: -1; left: 0; top: 0; image-rendering: pixelated; mix-blend-mode: lighten; } /* its black lets the code slabs show */
+  .docs-layout {
+    max-width: 1120px;
+    margin: auto;
+    display: grid;
+    grid-template-columns: 224px minmax(0, 780px);
+    gap: 56px;
+    align-items: start;
+  }
+  .toc {
+    position: sticky;
+    top: 28px;
+    max-height: calc(100vh - 56px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+    padding-right: 24px;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    font-family: var(--display);
+  }
+  .toc-toggle { display: none; }
+  .toc-list { display: flex; flex-direction: column; gap: 20px; }
+  .toc-group { display: flex; flex-direction: column; align-items: flex-start; }
+  .toc-title {
+    margin: 0 0 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .toc-title::before {
+    content: "";
+    width: 3px;
+    height: 3px;
+    background: var(--accent);
+    flex: none;
+  }
+  .toc a {
+    position: relative;
+    padding: 5px 2px 7px;
+    color: var(--soft);
+    font-size: 15px;
+    line-height: 1.4;
+    text-decoration: none;
+    transition: color 120ms ease;
+  }
+  .toc a:hover, .toc a[aria-current] { color: var(--ink); }
+  .toc a[aria-current]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 6px;
+    background-image:
+      linear-gradient(90deg, transparent 0 3px, #ff3546 3px 9px, #9e1425 9px 12px, #ff3546 12px 21px, transparent 21px 24px),
+      linear-gradient(90deg, #9e1425 0 6px, #ff3546 6px 15px, #5c0c18 15px 18px, #ff3546 18px 24px);
+    background-size: 24px 3px;
+    background-position: 0 0, 3px 3px;
+    background-repeat: repeat-x;
+    image-rendering: pixelated;
+  }
+  .content { min-width: 0; }
+  .doc-header { margin-bottom: 32px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
+  #sheet.live .doc-header { border-bottom-color: transparent; }
+  .doc-header h1 { margin: 0 0 14px; font: clamp(28px, 3.6vw, 40px)/1.15 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
+  .doc-header p.lead { margin: 0; color: var(--soft); font-size: clamp(18px, 1.6vw, 21px); line-height: 1.55; text-wrap: balance; }
+  .content h2 { margin: 48px 0 14px; font: clamp(28px, 2.8vw, 32px)/1.2 var(--display); letter-spacing: -0.01em; }
+  :is(.doc-header, .sections) + h2 { margin-top: 0; }
+  .sections { display: flex; flex-wrap: wrap; gap: 0 24px; margin: -12px 0 28px; font: 15px/1.4 var(--display); }
+  .sections span { padding: 10px 0; color: var(--muted); }
+  .content .sections a { padding: 10px 0; color: var(--soft); text-decoration: none; }
+  .content .sections a:hover { color: var(--ink); }
+  .content h3 { margin: 32px 0 10px; font: 22px/1.3 var(--display); color: var(--ink); }
+  .content :is(h2, h3)[id] { scroll-margin-top: 32px; }
+  .content a.anchor {
+    margin-left: 10px;
+    color: var(--muted);
+    font-size: 0.72em;
+    text-decoration: none;
+    opacity: 0;
+    transition: opacity 120ms ease, color 120ms ease;
+  }
+  .content :is(h2, h3):is(:hover, :focus-within) a.anchor,
+  .content a.anchor.copied { opacity: 1; }
+  .content a.anchor:hover,
+  .content a.anchor.copied { color: var(--accent); text-decoration: none; }
+  @media (hover: none) { .content a.anchor { opacity: 0.55; } }
+  .content p { margin: 14px 0 0; color: var(--soft); font-size: 16px; line-height: 1.6; }
+  .content h2 + p { margin-top: 0; }
+  .content table:has(td > img) { table-layout: fixed; }
+  .content td:has(> img) { border-bottom: 0; }
+  .content td > img { aspect-ratio: 1; object-fit: contain; object-position: left; }
+  .content p:has(> img) { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .content img { display: block; width: 100%; height: auto; }
+  .content a {
+    color: var(--ink);
+    text-decoration: underline dotted var(--accent);
+    text-underline-offset: 4px;
+    text-decoration-thickness: 2px;
+  }
+  .content a:hover {
+    color: var(--ink);
+    text-decoration-style: solid;
+    text-decoration-color: var(--accent-hover);
+  }
+  .content ul { margin: 14px 0 0; padding: 0 0 0 20px; color: var(--soft); font-size: 16px; line-height: 1.6; }
+  .content li { margin: 8px 0; }
+  .content :not(pre) > code {
+    padding: 1px 5px;
+    background: var(--field);
+    border: 1px solid var(--line);
+    font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  /* A solid slab with stepped corners. Red settles at the bottom of it, dithered like the cells. */
+  .code { position: relative; margin: 38px 0 30px; }
+  .code::before {
+    content: "";
+    position: absolute;
+    z-index: -2; /* under the canvas, which draws the Copy droplet */
+    inset: 0;
+    background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAYAAADeM14FAAAAHklEQVR42mPw4pX4z4AXwFTgVolVBYogMgeuClkQAGRpESme4PtBAAAAAElFTkSuQmCC") 0 100% / 12px 24px repeat-x var(--slab);
+    image-rendering: pixelated;
+    clip-path: polygon(
+      0 6px, 3px 6px, 3px 3px, 6px 3px, 6px 0,
+      calc(100% - 6px) 0, calc(100% - 6px) 3px, calc(100% - 3px) 3px, calc(100% - 3px) 6px, 100% 6px,
+      100% calc(100% - 6px), calc(100% - 3px) calc(100% - 6px), calc(100% - 3px) calc(100% - 3px), calc(100% - 6px) calc(100% - 3px), calc(100% - 6px) 100%,
+      6px 100%, 6px calc(100% - 3px), 3px calc(100% - 3px), 3px calc(100% - 6px), 0 calc(100% - 6px)
+    );
+  }
+  /* Code that runs past the edge dissolves into the slab until it is scrolled to the end. */
+  .code.more::after {
+    content: "";
+    position: absolute;
+    inset: 24px 0 24px auto;
+    width: 24px;
+    background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAJElEQVR42mMU5+b7//LrJ0ZkmgEJMCJzsCliwieJogDZGmQFAIYEGmXitbFXAAAAAElFTkSuQmCC") 0 0 / 24px 12px repeat-y;
+    image-rendering: pixelated;
+    pointer-events: none;
+  }
+  @media (scripting: none) { .content pre { background: var(--slab); } }
+  .content pre {
+    margin: 0;
+    padding: 18px 20px 38px;
+    overflow-x: auto;
+    font: 15px/1.65 "Geist Mono Highlight", ui-monospace, Menlo, Consolas, monospace;
+    font-palette: dark;
+    font-variation-settings: "THME" 1, "DPTH" 100;
+    font-synthesis: none;
+    color: #ededed;
+    tab-size: 2;
+  }
+  .content pre code { font: inherit; color: inherit; }
+  .content pre:focus-visible { outline-offset: -2px; }
+  .copy {
+    position: absolute;
+    top: -18px;
+    right: 12px;
+    z-index: 2;
+    isolation: isolate;
+    min-height: 36px;
+    margin: 0;
+    padding: 6px 18px;
+    border-radius: 999px;
+    background: #1a070b;
+    border-color: rgba(255, 53, 70, 0.35);
+    color: var(--ink);
+    font: 13px/1.3 var(--display);
+    letter-spacing: 0.03em;
+  }
+  #sheet.live .copy {
+    background: none;
+    border-color: transparent;
+    box-shadow: none;
+    transform: none;
+  }
+  #sheet.live .copy::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 4px 5px;
+    border-radius: 999px;
+    background-image: repeating-conic-gradient(#3b0a12 0% 25%, #160508 0% 50%);
+    background-size: 6px 6px;
+  }
+  #sheet.live .copy:enabled:is(:hover, :focus-visible)::before {
+    background-image: repeating-conic-gradient(#781222 0% 25%, #3d0912 0% 50%);
+  }
+  .content table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+  .content th, .content td { padding: 10px 18px 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid #222; }
+  .content thead th { font: 13px/1.4 var(--display); color: var(--muted); border-bottom: 1px solid var(--line); }
+  .content tbody td:first-child { font: 14.5px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--accent); white-space: nowrap; }
+  .content tbody td:first-child code { padding: 0; background: none; border: 0; font: inherit; color: inherit; white-space: nowrap; }
+  .content tbody td:last-child { color: var(--soft); font-size: 15.5px; line-height: 1.5; padding-right: 0; }
+  .organic-rule { height: 1px; margin-top: 52px; }
+  .pager {
+    margin-top: 0;
+    padding-top: 24px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    gap: 24px;
+    font-family: var(--display);
+  }
+  #sheet.live .pager { border-top-color: transparent; }
+  .pager a { display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: var(--ink); }
+  .pager a span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .pager a strong { font-size: 17px; font-weight: 400; color: var(--accent); }
+  .pager a:hover strong { color: var(--accent-hover); }
+  .pager-next { text-align: right; }
+  @media (max-width: 1023px) {
+    .docs-layout { display: block; max-width: 780px; }
+    .toc {
+      top: 0;
+      max-height: none;
+      overflow: visible;
+      z-index: 3;
+      margin: 0 calc(-1 * var(--gutter)) 28px;
+      padding: 0;
+      border: 0;
+      background: var(--bg);
+    }
+    /* The page dissolves as it scrolls under the bar. */
+    .toc::after {
+      content: "";
+      position: absolute;
+      top: 100%;
+      left: 0;
+      right: 0;
+      height: 24px;
+      background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAYAAADeM14FAAAAL0lEQVR42m2KsQ0AIAzDUrb8f6zHMhURhKfYStluXawZQJ0AVDxHbHfK+wi+UZI2uAoOonYOSksAAAAASUVORK5CYII=") 0 0 / 12px 24px repeat-x;
+      image-rendering: pixelated;
+      pointer-events: none;
+    }
+    .toc .toc-toggle, .toc .toc-toggle:enabled:is(:hover, :focus-visible, :active) {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      min-height: 52px;
+      padding: 8px var(--gutter);
+      background: none;
+      border: 0;
+      box-shadow: none;
+      transform: none;
+      font-size: 16px;
+      text-align: left;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .toc .toc-toggle:focus-visible { outline-offset: -4px; }
+    .toc-where { color: var(--muted); }
+    .toc-toggle svg { margin-left: auto; color: var(--accent); }
+    .toc-toggle[aria-expanded="true"] svg { transform: scaleY(-1); }
+    .toc-list {
+      display: none;
+      position: absolute;
+      z-index: 1;
+      top: 100%;
+      left: 0;
+      right: 0;
+      max-height: calc(100dvh - 140px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      gap: 20px;
+      padding: 16px var(--gutter) 40px;
+      background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAYAAADeM14FAAAAHklEQVR42mPw4pX4z4AXwFTgVolVBYogMgeuClkQAGRpESme4PtBAAAAAElFTkSuQmCC") 0 100% / 12px 24px repeat-x var(--slab);
+      image-rendering: pixelated;
+    }
+    .toc-toggle[aria-expanded="true"] + .toc-list { display: flex; }
+    .toc-group { display: grid; grid-template-columns: 1fr 1fr; justify-items: start; gap: 0 16px; }
+    .toc-title { grid-column: 1 / -1; margin: 0; font-size: 14px; letter-spacing: 0.04em; }
+    .toc a { padding: 12px 0 11px; font-size: 16px; line-height: 21px; }
+    .toc a[aria-current]::after { bottom: 5px; }
+    .content :is(h2, h3) { scroll-margin-top: 72px; }
+  }
+  @media (max-width: 1023px) and (scripting: none) {
+    .toc { position: static; }
+    .toc .toc-toggle { display: none; }
+    .toc-list { display: flex; position: static; max-height: none; }
+  }
+  @media (max-width: 560px) {
+    .docs-shell { padding-top: 76px; }
+    .code { margin-inline: -12px; }
+    .content pre { padding-inline: 12px; font-size: 14px; }
+    .copy, .content thead th, .pager a span { font-size: 14px; }
+    .content tbody td:first-child { white-space: normal; }
+    .content .long :is(tbody, tr, td) { display: block; }
+    .content .long thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .content .long tr { padding: 12px 0; border-bottom: 1px solid #222; }
+    .content .long td { padding: 0; border: 0; overflow-wrap: anywhere; }
+    .content .long td + td { margin-top: 4px; }
+  }
+</style>

@@ -1,0 +1,410 @@
+namespace image
+
+priv struct WebpTransform {
+    kind: u32,
+    bits: u32,
+    width: u32,
+    table: Vec<u32>,
+}
+
+@overflow(wrap)
+priv fn webp_subsample(size: u32, bits: u32) -> u32 {
+    (size + (1u32 << bits) - 1) >> bits
+}
+
+@inline
+@overflow(wrap)
+priv fn webp_add_subtract_full(a: u32, b: u32, c: u32) -> u32 {
+    pack_clipped(expand_word(a) + expand_word(b) - expand_word(c))
+}
+
+/// Predictor 13 divides a signed gradient by two, truncating toward
+/// zero. Add one before the arithmetic shift only on negative lanes.
+@inline
+@overflow(wrap)
+priv fn webp_add_subtract_half(a: u32, b: u32) -> u32 {
+    let base = expand_word(a)
+    let delta = base - expand_word(b)
+    let half = (delta - (delta >> std.simd.i32x4.splat(31))) >> std.simd.i32x4.splat(1)
+    pack_clipped(base + half)
+}
+
+/// Picks the neighbour whose gradient error is smaller, summed over the four channels. `t - tl`
+/// and `l - tl` are the two errors, written out per channel so a tie keeps going to `top`.
+@inline
+@overflow(wrap)
+priv fn webp_select(left: u32, top: u32, top_left: u32) -> u32 {
+    let l0 = (left & 255).to_i32()
+    let l1 = ((left >> 8) & 255).to_i32()
+    let l2 = ((left >> 16) & 255).to_i32()
+    let l3 = (left >> 24).to_i32()
+    let t0 = (top & 255).to_i32()
+    let t1 = ((top >> 8) & 255).to_i32()
+    let t2 = ((top >> 16) & 255).to_i32()
+    let t3 = (top >> 24).to_i32()
+    let x0 = (top_left & 255).to_i32()
+    let x1 = ((top_left >> 8) & 255).to_i32()
+    let x2 = ((top_left >> 16) & 255).to_i32()
+    let x3 = (top_left >> 24).to_i32()
+    let d0 = t0 - x0
+    let d1 = t1 - x1
+    let d2 = t2 - x2
+    let d3 = t3 - x3
+    let left_score = (if d0 < 0 { -d0 } else { d0 }) + (if d1 < 0 { -d1 } else { d1 })
+        + (if d2 < 0 { -d2 } else { d2 }) + (if d3 < 0 { -d3 } else { d3 })
+    let e0 = l0 - x0
+    let e1 = l1 - x1
+    let e2 = l2 - x2
+    let e3 = l3 - x3
+    let top_score = (if e0 < 0 { -e0 } else { e0 }) + (if e1 < 0 { -e1 } else { e1 })
+        + (if e2 < 0 { -e2 } else { e2 }) + (if e3 < 0 { -e3 } else { e3 })
+    if left_score < top_score { left } else { top }
+}
+
+@inline
+@overflow(wrap)
+priv fn webp_predict(mode: u32, left: u32, top: u32, top_left: u32, top_right: u32) -> u32 {
+    match mode & 15 {
+        0 => 0xff000000,
+        1 => left,
+        2 => top,
+        3 => top_right,
+        4 => top_left,
+        5 => webp_average(webp_average(left, top_right), top),
+        6 => webp_average(left, top_left),
+        7 => webp_average(left, top),
+        8 => webp_average(top_left, top),
+        9 => webp_average(top, top_right),
+        10 => webp_average(webp_average(left, top_left), webp_average(top, top_right)),
+        11 => webp_select(left, top, top_left),
+        12 => webp_add_subtract_full(left, top, top_left),
+        13 => webp_add_subtract_half(webp_average(left, top), top_left),
+        _ => 0xff000000,
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn webp_u32x4_to_u8x16(v: simd<u32, 4>) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    std.simd.u32x4.store(v, mut t, 0)
+    std.simd.u8x16.load(t, 0)
+}
+
+@inline @overflow(wrap)
+priv fn webp_u8x16_to_u32x4(v: simd<u8, 16>) -> simd<u32, 4> {
+    let t = [0u8; 16]
+    std.simd.u8x16.store(v, mut t, 0)
+    std.simd.u32x4.load(t, 0)
+}
+
+@inline @overflow(wrap)
+priv fn webp_ld4(px: [u32], at: u64) -> simd<u32, 4>
+    requires px.len >= 4 && at <= px.len - 4 {
+    std.simd.u32x4.load_slice(px, at)
+}
+
+@inline @overflow(wrap)
+priv fn webp_st4(v: simd<u32, 4>, mut px: [u32], at: u64)
+    requires px.len >= 4 && at <= px.len - 4 {
+    std.simd.u32x4.store_slice(v, mut px, at)
+}
+
+@inline @overflow(wrap)
+priv fn webp_color_xform4(
+    mut pixels: [u32],
+    at: u64,
+    grv: simd<i32, 4>,
+    gbv: simd<i32, 4>,
+    rbv: simd<i32, 4>,
+) requires pixels.len() >= 4 && at <= pixels.len() - 4 {
+    let t = [0u8; 16]
+    std.simd.u32x4.store(std.simd.u32x4.load_slice(pixels, at), mut t, 0)
+    let raw = std.simd.i16x8.load(t, 0)
+    let s8 = std.simd.i16x8.splat(8)
+    let s5 = std.simd.i16x8.splat(5)
+    let ff = std.simd.i16x8.splat(255)
+    let g_lo = raw >> s8
+    let a = g_lo.to_array()
+    let g4 = std.simd.i16x8.from_array([a[0], a[0], a[2], a[2], a[4], a[4], a[6], a[6]])
+    let gr = grv.lane(0).to_i16()
+    let gb = gbv.lane(0).to_i16()
+    let rb = rbv.lane(0).to_i16()
+    let dgb = (g4 * std.simd.i16x8.from_array([gb, gr, gb, gr, gb, gr, gb, gr])) >> s5
+    let br = (raw & ff) + dgb
+    let r_s = (br << s8) >> s8
+    let ba = r_s.to_array()
+    let r_even = std.simd.i16x8.from_array([ba[1], 0, ba[3], 0, ba[5], 0, ba[7], 0])
+    let out_lo = (br + ((r_even * std.simd.i16x8.splat(rb)) >> s5)) & ff
+    let out = (raw & std.simd.i16x8.splat(-256i16)) | out_lo
+    std.simd.i16x8.store(out, mut t, 0)
+    std.simd.u32x4.store_slice(std.simd.u32x4.load(t, 0), mut pixels, at)
+}
+/// Each tile has three signed 8-bit multipliers. Decode them once per
+/// span. The red-to-blue term uses the reconstructed, wrapped red byte.
+@overflow(wrap)
+priv fn webp_apply_color_transform(w: u32, h: u32, bits: u32, table: [u32], move data: Vec<u32>) -> Vec<u32> fails { Error } {
+    let block_w = webp_subsample(w, bits)
+    let block_h = webp_subsample(h, bits)
+    if table.len() != block_w.to_u64() * block_h.to_u64() || data.len() < w.to_u64() * h.to_u64() { fail Error.Malformed }
+    let tile_size = 1u32 << bits
+    let pixels = data.view_of_mut()
+    let wu = w.to_u64()
+    for ty in 0..block_h {
+        let y0 = ty << bits; let y1 = std.num.min<u32>(h, y0 + tile_size)
+        let codes = ty.to_u64() * block_w.to_u64()
+        let tile: u32 = 0
+        while tile < block_w {
+            let code = table[codes + tile.to_u64()]
+            let first = tile
+            tile += 1
+            while tile < block_w && (table[codes + tile.to_u64()] & 0x00ff_ffff) == (code & 0x00ff_ffff) { tile += 1 }
+            if (code & 0x00ff_ffff) == 0 { continue }
+            let gr = code.to_i8().to_i32(); let gb = (code >> 8).to_i8().to_i32(); let rb = (code >> 16).to_i8().to_i32()
+            let start = (first << bits).to_u64()
+            let end = std.num.min<u32>(w, tile << bits).to_u64()
+            for y in y0..y1 {
+                let row = y.to_u64() * wu
+                if row + end <= pixels.len {
+                    webp_color_xform_seg(mut pixels[row + start..row + end], gr, gb, rb)
+                }
+            }
+        }
+    }
+    data
+}
+
+/// Hoist the common photographic predictors out of the pixel loop.
+/// Mode 13 depends on the reconstructed left value, including at tile
+/// boundaries. The last top-right neighbour wraps to the current row.
+@inline
+@overflow(wrap)
+priv fn webp_average(left: u32, up: u32) -> u32 {
+    (left & up) + (((left ^ up) & 0xfefe_fefe) >> 1)
+}
+
+@inline @overflow(wrap)
+priv fn webp_add_word4(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> {
+    webp_u8x16_to_u32x4(webp_u32x4_to_u8x16(a) + webp_u32x4_to_u8x16(b))
+}
+
+@inline @overflow(wrap)
+priv fn webp_avg_word4(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> {
+    let fe = std.simd.u32x4.splat(0xfefefefe)
+    let one = std.simd.u32x4.splat(1)
+    (a & b) + (((a ^ b) & fe) >> one)
+}
+
+@inline(always) @overflow(wrap)
+priv fn webp_pack4(v: simd<i32, 4>) -> u32 {
+    let t = [0u8; 16]
+    std.simd.i32x4.store(v, mut t, 0)
+    let sh = std.simd.u8x16.swizzle(
+        std.simd.u8x16.load(t, 0),
+        std.simd.u8x16.from_array([0, 4, 8, 12, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128]),
+    )
+    std.simd.u8x16.store(sh, mut t, 0)
+    std.bytes.load_u32_le(t, 0)
+}
+
+@inline(always) @overflow(wrap)
+priv fn webp_expand4_u32(w: u32) -> simd<i32, 4> {
+    let t = [0u8; 16]
+    std.bytes.store_u32_le_slice(mut t, 0, w)
+    let sh = std.simd.u8x16.swizzle(
+        std.simd.u8x16.load(t, 0),
+        std.simd.u8x16.from_array([0, 128, 128, 128, 1, 128, 128, 128, 2, 128, 128, 128, 3, 128, 128, 128]),
+    )
+    std.simd.u8x16.store(sh, mut t, 0)
+    std.simd.i32x4.load(t, 0)
+}
+
+@inline @overflow(wrap)
+priv fn webp_select_step(left: simd<i32, 4>, top: simd<i32, 4>, tl: simd<i32, 4>, res: simd<i32, 4>) -> simd<i32, 4> {
+    let zero = std.simd.i32x4.splat(0)
+    let dt = top - tl
+    let dl = left - tl
+    let diff = std.simd.i32x4.max(dt, zero - dt) - std.simd.i32x4.max(dl, zero - dl)
+    let a = diff.to_array()
+    let s1 = diff + std.simd.i32x4.from_array([a[1], a[0], a[3], a[2]])
+    let b = s1.to_array()
+    let s2 = s1 + std.simd.i32x4.from_array([b[2], b[3], b[0], b[1]])
+    let pred = std.simd.i32x4.select(s2 < zero, left, top)
+    (res + pred) & std.simd.i32x4.splat(255)
+}
+
+@inline @overflow(wrap)
+priv fn webp_clamp_full_step_u8(left: simd<u8, 16>, pos: simd<u8, 16>, neg: simd<u8, 16>, res: simd<u8, 16>) -> simd<u8, 16> {
+    std.simd.u8x16.sat_sub(std.simd.u8x16.sat_add(left, pos), neg) + res
+}
+
+@inline @overflow(wrap)
+priv fn webp_u8x16_get_u32(v: simd<u8, 16>) -> u32 {
+    let t = [0u8; 16]
+    std.simd.u8x16.store(v, mut t, 0)
+    std.bytes.load_u32_le(t, 0)
+}
+
+@inline @overflow(wrap)
+priv fn webp_copy_u32_row(src: [u32], mut dst: [u32], n: u64) {
+    let i: u64 = 0
+    if n >= 4 && src.len() >= n && dst.len() >= n {
+        if n >= 16 {
+            let lim16 = n - 16
+            while i <= lim16 {
+                webp_st4(webp_ld4(src, i), mut dst, i)
+                webp_st4(webp_ld4(src, i + 4), mut dst, i + 4)
+                webp_st4(webp_ld4(src, i + 8), mut dst, i + 8)
+                webp_st4(webp_ld4(src, i + 12), mut dst, i + 12)
+                i += 16
+            }
+        }
+        let lim4 = n - 4
+        while i <= lim4 {
+            webp_st4(webp_ld4(src, i), mut dst, i)
+            i += 4
+        }
+    }
+    while i < n && i < src.len() && i < dst.len() { dst[i] = src[i]; i += 1 }
+}
+
+@overflow(wrap)
+priv fn webp_apply_predictor(w: u32, h: u32, bits: u32, table: [u32], move data: Vec<u32>) -> Vec<u32> fails { Error } {
+    let block_w = webp_subsample(w, bits)
+    if table.len() != block_w.to_u64() * webp_subsample(h, bits).to_u64() { fail Error.Malformed }
+    if w == 0 || h == 0 { return data }
+    let wu = w.to_u64()
+    if data.len() < wu * h.to_u64() { fail Error.Malformed }
+    let prev = Vec.filled(wu + 1, 0u32)
+    let pixels = data.view_of_mut()
+    let pv = prev.view_of_mut()
+    for y in 0..h {
+        let row = y.to_u64() * wu
+        webp_predict_row(mut pv, mut pixels[row..row + wu], w, bits, block_w, table, y)
+        webp_copy_u32_row(pixels[row..row + wu], mut pv, wu)
+    }
+    data
+}
+
+@inline
+@overflow(wrap)
+priv fn webp_argb_to_rgba(v: u32) -> u32 {
+    ((v >> 16) & 255) | (v & 0xff00ff00) | ((v << 16) & 0xff0000)
+}
+
+@inline
+priv fn webp_palette_width_bits(table_len: u64) -> u32 {
+    if table_len <= 2 { 3 } else if table_len <= 4 { 2 } else if table_len <= 16 { 1 } else { 0 }
+}
+
+@overflow(wrap)
+priv fn webp_pal8_expand_inplace(mut pv: [u32], pal: view [u32; 256]) {
+    let n = pv.len()
+    let i: u64 = 0
+    if n >= 4 {
+        let lim4 = n - 4
+        while i <= lim4 {
+            let a = webp_ld4(pv, i).to_array()
+            webp_st4(std.simd.u32x4.from_array([
+                pal[((a[0] >> 8) & 255).to_u64()],
+                pal[((a[1] >> 8) & 255).to_u64()],
+                pal[((a[2] >> 8) & 255).to_u64()],
+                pal[((a[3] >> 8) & 255).to_u64()],
+            ]), mut pv, i)
+            i += 4
+        }
+    }
+    while i < n {
+        pv[i] = pal[((pv[i] >> 8) & 255).to_u64()]
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn webp_apply_color_index(width: u32, h: u32, table: [u32], move data: Vec<u32>) -> Vec<u32> fails { Error } {
+    let tlen = table.len
+    let width_bits = webp_palette_width_bits(tlen)
+    let packed_w = webp_subsample(width, width_bits).to_u64()
+    if data.len() != packed_w * h.to_u64() { fail Error.Malformed }
+    let pal = [0u32; 256]
+    let copy_n = if tlen < 256 { tlen } else { 256 }
+    for i in 0..copy_n { pal[i] = table[i] }
+    let wu = width.to_u64()
+    let hu = h.to_u64()
+    if width_bits == 0 {
+        webp_pal8_expand_inplace(mut data.view_of_mut(), pal)
+        return data
+    }
+    let out: Vec<u32> = Vec.filled(wu * hu, 0u32)
+    let src = data.view_of()
+    let dst = out.view_of_mut()
+    if width_bits == 1 {
+        let full = wu >> 1
+        for y in 0..hu {
+            let sr = y * packed_w
+            let dr = y * wu
+            for px in 0..full {
+                let b = (src[sr + px] >> 8) & 255
+                dst[dr + px * 2] = pal[(b & 15).to_u64()]
+                dst[dr + px * 2 + 1] = pal[(b >> 4).to_u64()]
+            }
+            if (wu & 1) != 0 {
+                let b = (src[sr + full] >> 8) & 255
+                dst[dr + full * 2] = pal[(b & 15).to_u64()]
+            }
+        }
+        return out
+    }
+    if width_bits == 2 {
+        let full = wu >> 2
+        let rem = wu & 3
+        for y in 0..hu {
+            let sr = y * packed_w
+            let dr = y * wu
+            for px in 0..full {
+                let b = (src[sr + px] >> 8) & 255
+                let d = dr + px * 4
+                dst[d] = pal[(b & 3).to_u64()]
+                dst[d + 1] = pal[((b >> 2) & 3).to_u64()]
+                dst[d + 2] = pal[((b >> 4) & 3).to_u64()]
+                dst[d + 3] = pal[((b >> 6) & 3).to_u64()]
+            }
+            if rem != 0 {
+                let b = (src[sr + full] >> 8) & 255
+                let d = dr + full * 4
+                for k in 0..rem { dst[d + k] = pal[((b >> (k * 2).to_u32()) & 3).to_u64()] }
+            }
+        }
+        return out
+    }
+    let full = wu >> 3
+    let rem = wu & 7
+    for y in 0..hu {
+        let sr = y * packed_w
+        let dr = y * wu
+        for px in 0..full {
+            let b = (src[sr + px] >> 8) & 255
+            let d = dr + px * 8
+            dst[d] = pal[(b & 1).to_u64()]
+            dst[d + 1] = pal[((b >> 1) & 1).to_u64()]
+            dst[d + 2] = pal[((b >> 2) & 1).to_u64()]
+            dst[d + 3] = pal[((b >> 3) & 1).to_u64()]
+            dst[d + 4] = pal[((b >> 4) & 1).to_u64()]
+            dst[d + 5] = pal[((b >> 5) & 1).to_u64()]
+            dst[d + 6] = pal[((b >> 6) & 1).to_u64()]
+            dst[d + 7] = pal[((b >> 7) & 1).to_u64()]
+        }
+        if rem != 0 {
+            let b = (src[sr + full] >> 8) & 255
+            let d = dr + full * 8
+            for k in 0..rem { dst[d + k] = pal[((b >> k.to_u32()) & 1).to_u64()] }
+        }
+    }
+    out
+}
+
+priv fn webp_apply_transform(move transform: WebpTransform, move data: Vec<u32>, h: u32) -> Vec<u32> fails { Error } {
+    if transform.kind == 0 { return webp_apply_predictor(transform.width, h, transform.bits, transform.table, move data)? }
+    if transform.kind == 1 { return webp_apply_color_transform(transform.width, h, transform.bits, transform.table, move data)? }
+    if transform.kind == 2 { webp_subtract_green_row(mut data.view_of_mut()); return data }
+    webp_apply_color_index(transform.width, h, transform.table, move data)?
+}

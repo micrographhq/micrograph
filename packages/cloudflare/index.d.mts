@@ -1,0 +1,35 @@
+export interface ResizerOptions {
+  /** Name of the R2 bucket binding. Default 'IMAGES'. */
+  bucket?: string;
+  /** Name of a rate limit binding, counted per visitor for results that are not cached yet. Default 'IMAGE_LIMITER', used only if it exists. */
+  limiter?: string;
+  /** Where image addresses start. Default '/img'. */
+  path?: string;
+  /** Your custom domain. When set, image addresses on workers.dev redirect to it, because results are not cached on workers.dev. */
+  host?: string;
+  /** Seconds that browsers and Cloudflare keep a result. Default one day. Addresses with a version, such as &v=2, are kept for a year, unless this is 0. */
+  maxAge?: number;
+  /**
+   * The only sizes to make, in device pixels from 16 to 2000. Others are rounded up to the next one, or down to the largest.
+   * The height of a crop follows its width. Default any size.
+   */
+  widths?: readonly number[];
+  /** Name of a Worker secret, not the key itself. When set, only addresses signed with its value work. Make them with `signedUrls` from '@micrograph/core/sign'. */
+  signingKeyBinding?: string;
+  /**
+   * Name under which the Worker exports `cached`. When set, Cloudflare's locations share results. That export needs
+   * `"cache": { "enabled": true }` in wrangler.jsonc, or nothing is cached.
+   */
+  entrypoint?: string;
+}
+export interface Resizer {
+  /** Makes the results, for `entrypoint`. */
+  cached: { fetch(request: Request, env: any, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> };
+  fetch(request: Request, env: any, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response>;
+}
+/**
+ * GET /img/<name>?width=800&format=webp answers with that image from the bucket, resized. Takes size, or width and
+ * height with fit and position, and dpr, quality and format,
+ * which can be 'auto' to follow the browser. Without `signingKeyBinding`, anyone who knows an image's name can see it.
+ */
+export function resizer(options?: ResizerOptions): Resizer;

@@ -1,0 +1,144 @@
+namespace server
+
+/// What to make of an image, read from its address.
+@derive(Copy, Eq, Show)
+priv struct Options {
+    width: u32,
+    height: u32,
+    /// Fill the box and crop, rather than fit inside it.
+    cover: bool,
+    /// Where to centre a crop, from 0 to 1. Negative for a smart crop.
+    x: f64,
+    y: f64,
+    quality: u32,
+    format: Format,
+    /// The address has a version, so its image never changes.
+    versioned: bool,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Format { Jpeg, Webp, Png, Auto }
+
+@derive(Copy)
+priv struct BadOptions {}
+
+priv const MIN_EDGE: u32 = 16
+priv const MAX_EDGE: u32 = 2000
+
+/// Each option's value, refusing unknown, empty and repeated ones.
+priv fn read_query(query: str) -> Map<str, str> fails { BadOptions } {
+    let found: Map<str, str> = Map.new()
+    let at: u64 = 0
+    while at < query.len() {
+        let param = std.url.next_param(query, mut at) catch {
+            NotFound { .. } => break,
+            std.Malformed { .. } => fail BadOptions {},
+        }
+        let known = match param.key { "width" | "height" | "size" | "quality" | "format" | "position" | "fit" | "dpr" | "v" => true, _ => false }
+        if !known || param.value.is_empty() || found.contains(param.key) { fail BadOptions {} }
+        found.insert(param.key.clone(), param.value.clone())
+    }
+    found
+}
+
+/// A whole number, moved into range as the Cloudflare Worker does. Nothing when missing.
+priv fn whole(found: Map<str, str>, name: str, low: u32, high: u32) -> Option<u32> fails { BadOptions } {
+    let .Some(text) = found.get_view(name) else { return .None }
+    let n = std.num.parse_i64(text) catch {
+        std.Overflow { .. } => return .Some(if text.starts_with("-") { low } else { high }),
+        std.Malformed { .. } => fail BadOptions {},
+    }
+    .Some(std.num.clamp<i64>(n, low.to_i64(), high.to_i64()).to_u32())
+}
+
+priv fn decimal(text: str) -> f64 fails { BadOptions } {
+    let n = std.num.parse_f64(text) catch { _ => fail BadOptions {} }
+    if !std.f64.is_finite(n) { fail BadOptions {} }
+    n
+}
+
+/// Where to centre a crop: a name such as `top-left`, `smart`, or `x,y` from 0 to 1.
+priv fn read_position(text: str) -> (f64, f64) fails { BadOptions } {
+    match text {
+        "smart" => (-1.0, -1.0),
+        "top-left" => (0.0, 0.0),
+        "top" => (0.5, 0.0),
+        "top-right" => (1.0, 0.0),
+        "left" => (0.0, 0.5),
+        "center" => (0.5, 0.5),
+        "right" => (1.0, 0.5),
+        "bottom-left" => (0.0, 1.0),
+        "bottom" => (0.5, 1.0),
+        "bottom-right" => (1.0, 1.0),
+        _ => {
+            let parts = text.split(",")
+            if parts.len() != 2 { fail BadOptions {} }
+            let x = decimal(parts[0])?
+            let y = decimal(parts[1])?
+            if x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0 { fail BadOptions {} }
+            (x, y)
+        },
+    }
+}
+
+/// Reads a query such as `width=800&format=webp`. Options that are unknown or repeated are refused.
+priv fn read_options(query: str) -> Options fails { BadOptions } {
+    let found = read_query(query)?
+    let width = whole(found, "width", MIN_EDGE, MAX_EDGE)?
+    let height = whole(found, "height", MIN_EDGE, MAX_EDGE)?
+    let size = whole(found, "size", MIN_EDGE, MAX_EDGE)?
+    let quality = whole(found, "quality", 1, 100)? ?? 80
+    let boxed = width.is_some() && height.is_some()
+    if size.is_some() && (width.is_some() || height.is_some()) { fail BadOptions {} }
+    if width is .None && height is .None {
+        width = .Some(size ?? 800)
+        height = width
+    }
+
+    let scale = 1.0
+    if found.get_view("dpr") is .Some(text) {
+        let longest = std.num.max<u32>(width ?? 0, height ?? 0).to_f64()
+        scale = std.num.min<f64>(std.num.clamp<f64>(decimal(text)?, 1.0, 4.0), MAX_EDGE.to_f64() / longest)
+    }
+    let format: Format = match found.lookup("format") ?? "jpeg" {
+        "jpeg" => .Jpeg,
+        "webp" => .Webp,
+        "png" => .Png,
+        "auto" => .Auto,
+        _ => fail BadOptions {},
+    }
+    let cover = match found.lookup("fit") ?? "" {
+        "" => boxed,
+        "cover" => if boxed { true } else { fail BadOptions {} },
+        "inside" => false,
+        _ => fail BadOptions {},
+    }
+    let (x, y): (f64, f64) = match found.get_view("position") {
+        .Some(text) => if cover { read_position(text)? } else { fail BadOptions {} },
+        .None => (0.5, 0.5),
+    }
+    Options { width: scaled(width, scale), height: scaled(height, scale), cover, x, y, quality, format, versioned: found.contains("v") }
+}
+
+/// An edge in output pixels. One that was left out only has to fit the largest.
+priv fn scaled(edge: Option<u32>, scale: f64) -> u32 {
+    match edge {
+        .Some(n) => std.f64.round(n.to_f64() * scale).to_u32(),
+        .None => MAX_EDGE,
+    }
+}
+
+/// Whether an Accept header names WebP itself, without `q=0`.
+priv fn accepts_webp(accept: str) -> bool {
+    for entry in accept.split(",") {
+        let parts = entry.split(";")
+        if !std.text.eq_ignore_ascii_case(parts[0].trim(), "image/webp") { continue }
+        let quality = 1.0
+        for i in 1..parts.len() {
+            let part = parts[i].trim()
+            if part.starts_with("q=") || part.starts_with("Q=") { quality = std.num.parse_f64(part[2..part.len()]) ?? 0.0 }
+        }
+        if quality > 0.0 && quality <= 1.0 { return true }
+    }
+    false
+}

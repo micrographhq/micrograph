@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "module": "nodenext",
+    "target": "es2022",
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true
+  },
+  "include": ["*/*.d.mts", "*/*.d.ts", "*/test/types.mts", "../responsive/*.d.mts", "../raw/*.d.mts", "../heic/*.d.mts", "../test/*types.mts"]
+}
