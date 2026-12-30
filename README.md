@@ -423,7 +423,7 @@ images count one macroblock in eight, which gets most of the saving.
 
 ## Working on Micrograph
 
-`CONTRIBUTING.md` in the repository covers its layout, the demo site, the Linux command line, building and testing.
+[CONTRIBUTING.md](https://github.com/micrographhq/micrograph/blob/main/CONTRIBUTING.md) covers the repository's layout, the demo site, the command line, building and testing.
 
 ## Licences
 

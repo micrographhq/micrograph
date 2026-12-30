@@ -81,6 +81,8 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
     ['worker/public/compare/index.html', /<polyline class="native" points="0,/],
     ['worker/public/quality/index.html', /<meta name="robots" content="noindex, nofollow">/],
     ['worker/public/llms.txt', /# Micrograph/],
+    ['worker/public/llms.txt', /https:\/\/github\.com\/micrographhq\/micrograph/],
+    ['worker/public/docs/index.html', /href="https:\/\/github\.com\/micrographhq\/micrograph"/],
     ['worker/public/llms-full.txt', /@micrograph\/vite/],
     ['worker/public/llms.txt', /\/docs\/uploads/],
     ['worker/public/llms-full.txt', /# Processing uploads/],

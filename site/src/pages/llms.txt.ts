@@ -20,6 +20,7 @@ export const GET: APIRoute = async () => {
 > Fast, low-memory JPEG, WebP and PNG thumbnails from JPEG, WebP, PNG and GIF images, written in Blood and compiled to one zero-import WebAssembly file. Runs in Node, browsers, Cloudflare Workers, React, Vue and Vite.
 
 - Website: ${SITE}
+- Source code: https://github.com/micrographhq/micrograph
 - Benchmarks: ${SITE}/compare/ (50 images, 6-24 MP, to 2048 px JPEG at matched SSIMULACRA2 quality, 4-core Intel Xeon Linux: Micrograph native 86.1 ms / 7.6 MiB / 390.7 KB file, Micrograph Wasm 119.6 ms / 37.8 MiB / 390.7 KB, Sharp 186.6 ms / 62.3 MiB / 444.7 KB, Sharp + mozjpeg 476.3 ms / 63.2 MiB / 386.6 KB, wasm-vips 321.5 ms / 138.3 MiB / 454.1 KB, jSquash 1336.0 ms / 362.6 MiB / 418.0 KB. Corpus: ${SITE}/benchmark-corpus.json)
 - Full documentation in one file: ${SITE}/llms-full.txt
 
