@@ -389,7 +389,10 @@ const jsonLd = [
     margin: 0;
     padding: 18px 20px 38px;
     overflow-x: auto;
-    font: 15px/1.65 "Geist Mono Highlight", ui-monospace, Menlo, Consolas, monospace;
+    /* Not the font shorthand: the build moves it below the next lines, and it resets them. */
+    font-family: "Geist Mono Highlight", ui-monospace, Menlo, Consolas, monospace;
+    font-size: 15px;
+    line-height: 1.65;
     font-palette: dark;
     font-variation-settings: "THME" 1, "DPTH" 100;
     font-synthesis: none;

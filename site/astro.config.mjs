@@ -4,6 +4,7 @@ import sitemap from '@astrojs/sitemap';
 export default defineConfig({
   site: 'https://micrograph.dev',
   output: 'static',
+  compressHTML: true, // Astro 7's default also drops the spaces between links and labels
   build: {
     inlineStylesheets: 'always',
   },
