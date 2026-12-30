@@ -16,7 +16,7 @@ const homeJsonLd = JSON.stringify([
     operatingSystem: 'Node.js, Browser, Cloudflare Workers, Linux',
     url: 'https://micrograph.dev',
     downloadUrl: 'https://www.npmjs.com/package/@micrograph/core',
-    softwareVersion: '0.7.0',
+    softwareVersion: '0.7.1',
     license: 'https://opensource.org/licenses/MIT',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     description: 'The native build is 5x faster than Sharp with MozJPEG and uses 85% less memory, at the same quality. Fast, low-memory JPEG, WebP and PNG thumbnails from JPEG, WebP, PNG and GIF as one WebAssembly file, written in Blood.',

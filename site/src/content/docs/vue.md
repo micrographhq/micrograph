@@ -37,7 +37,7 @@ It renders ordinary `<picture>`, `<source>` and `<img>` elements, on the server 
 
 ## Your own settings
 
-If your Worker is on another domain, or you want other widths, make the component once and import it from there:
+If your Worker is on another domain, or you want blurred placeholders, make the component once and import it from there:
 
 ```js
 // image.js
@@ -46,8 +46,7 @@ import { decodeBlurhash } from '@micrograph/core/blurhash';
 
 export const Image = createImage({
   endpoint: 'https://images.example.com/img',
-  widths: [80, 160, 400, 800, 1200, 1600], // optional: the only ones to ask for, the same as in your Worker
-  decodeBlurhash, // optional, 0.6 KB: a blurred placeholder instead of a plain colour
+  decodeBlurhash, // optional, 0.6 KB: blurred placeholder instead of a plain colour
 });
 ```
 

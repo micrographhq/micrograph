@@ -3,7 +3,7 @@ title: How it works
 nav: How it works
 description: Why Micrograph is fast and needs little memory, and where its limits are.
 group: Internals
-order: 14
+order: 13
 ---
 
 ## The main idea
@@ -43,3 +43,22 @@ CMYK, RGB and other unusual JPEGs also need more. To refuse images that need too
 - Animated images give a still of their first frame.
 - WebP output is always lossy, and GIF can't be written.
 - AVIF and SVG can't be read. HEIC and camera RAW need [another import](/docs/heic-raw).
+
+## From Blood
+
+Using the engine directly from Blood needs the source repository, which isn't public yet. Once it is, add it from a Git tag (replacing `<tag>`):
+
+```sh
+blood pkg add github:micrographhq/micrograph@<tag> --path engine/thumb --name thumb --allow-ffi \
+  --allow-callback thumb_inspect --allow-callback thumb_make --allow-callback thumb_pixels
+blood pkg lock
+```
+
+Then resize the bytes of an image:
+
+```blood
+thumb.make(mut bytes.slice_mut(0, bytes.len()),
+  image.jpeg.Fit { width: 800, height: 800, cover: false, x: 0.5, y: 0.5 }, 80, 100, true)
+```
+
+The last three values are the quality, the margin, and `true` for WebP or `false` for JPEG.

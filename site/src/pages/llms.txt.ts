@@ -2,10 +2,10 @@ import type { APIRoute } from 'astro';
 import { getCollection } from 'astro:content';
 
 const SITE = 'https://micrograph.dev';
-const GROUPS = ['Start', 'Integrations', 'Other languages', 'Internals'] as const;
+const GROUPS = ['Start', 'Integrations', 'Internals'] as const;
 
 export const GET: APIRoute = async () => {
-  const docs = (await getCollection('docs')).sort((a, b) => a.data.order - b.data.order);
+  const docs = (await getCollection('docs')).filter((d) => !d.data.hidden).sort((a, b) => a.data.order - b.data.order);
 
   const sections = GROUPS.map((group) => {
     const items = docs
@@ -31,7 +31,7 @@ export const GET: APIRoute = async () => {
 - \`@micrograph/vite\`: Build-time responsive WebP/JPEG/PNG + BlurHash plugin for Vite 6, 7 and 8 (\`?micrograph\` imports).
 - \`@micrograph/react\`: Zero-Wasm ~2 KB responsive \`<Image>\` component for React 18 and 19 (server component compatible).
 - \`@micrograph/vue\`: Zero-Wasm ~2 KB responsive \`<Image>\` component for Vue 3 (SSR compatible).
-- \`@micrograph/cloudflare\`: On-demand R2 image resizer Worker with edge caching, \`format=auto\`, width clamping, rate limiting, and signed URLs.
+- \`@micrograph/cloudflare\`: On-demand R2 and S3-compatible image resizer Worker with edge caching, \`format=auto\`, width clamping, rate limiting, and signed URLs.
 - \`@micrograph/server-node\`: Image server for Node 22+ (\`npx @micrograph/server-node --root images --public\`, or \`createImageServer()\` in an app). Resizes from a folder, S3 or R2 by the same addresses as the Worker, with signed URLs and a disk cache. Native engine on Linux x64 and ARM64 with glibc, WebAssembly elsewhere.
 
 ${sections}

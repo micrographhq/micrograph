@@ -49,6 +49,15 @@ const jsonLd = {
     text-wrap: balance;
     background: none;
   }
+  #sheet p.callout::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 4px 6px;
+    border-radius: 999px;
+    background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAICAYAAADeM14FAAAAHklEQVR42mPw4pX4z4AXwFTgVolVBYogMgeuClkQAGRpESme4PtBAAAAAElFTkSuQmCC") 0 100% / 12px 24px repeat-x #170b0e;
+    image-rendering: pixelated;
+  }
   #sheet p.callout strong { color: var(--accent-hover); font-weight: 400; }
   .charts { margin: clamp(56px, 6vw, 88px) 0 clamp(56px, 6vw, 80px); font-family: var(--display); }
   .charts section + section { margin-top: clamp(88px, 9vw, 136px); }

@@ -1,19 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-export interface S3Options {
-  /** The bucket's name. */
-  bucket: string;
-  /** The bucket's region, which is 'auto' for R2. Default the AWS settings of the machine, such as AWS_REGION. */
-  region?: string;
-  /** For a store other than Amazon's, such as 'https://<account>.r2.cloudflarestorage.com'. */
-  endpoint?: string;
-  /** Where names start in the bucket, such as 'originals/'. */
-  prefix?: string;
-  /** Puts the bucket in the path of its address instead of the host, as MinIO needs. */
-  pathStyle?: boolean;
-  /** Default the AWS settings of the machine, such as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or its role. */
-  credentials?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
-}
+import type { S3Options } from '@micrograph/core/internal/s3';
+export type { S3Options } from '@micrograph/core/internal/s3';
 
 export type ImageServerOptions = {
   /** Where image addresses start. Default '/img'. */
