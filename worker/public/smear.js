@@ -16,8 +16,8 @@ const members = [
 const FAR = 1e5; // where the membrane goes, as this page has none
 const mouse = { x: 0, y: 0, present: false }; // in the window
 const glow = { x: 0, y: 0 }; // follows the mouse, in CSS pixels from the field's corner
-const axes = [[.4, -.3, .87], [-.5, -.6, .62]]; // which way each cell's flat side looks: right, down and out of the page
-const spins = [[34, 14], [-26, 20]]; // how fast each cell's near side goes right and down, in CSS pixels a second
+const axes = homes.map((_, i) => i % 2 ? [-.5, -.6, .62] : [.4, -.3, .87]); // which way each cell's flat side looks: right, down and out of the page
+const spins = homes.map((_, i) => i % 2 ? [-26, 20] : [34, 14]); // how fast each cell's near side goes right and down, in CSS pixels a second
 const seen = homes.map(() => false); // whether each one is on the screen
 let held = -1, heldAt = 0;
 let parts, cells, world, membrane, width = 0, height = 0, frame = 0, last = 0, elapsed = 0;
@@ -148,7 +148,7 @@ function update() {
 
 // Which cell is under the mouse, or -1.
 function pick(e) {
-  if (!width || e.target.closest?.('a, button, label, pre')) return -1;
+  if (!width || e.target.closest?.('a, button, input, label, pre')) return -1;
   const { x, y } = place(e);
   return homes.findIndex((_, i) => { const [cx, cy, r] = home(i); return Math.hypot(x - cx, y - cy) < r; });
 }
