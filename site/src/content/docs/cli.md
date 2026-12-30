@@ -1,49 +1,45 @@
 ---
-title: Command line & Blood
-nav: Command line & Blood
-description: Build Micrograph as a Linux program, or use the engine from a Blood project. Most people don't need either.
-group: Internals
-order: 15
+title: Command line
+nav: CLI
+description: Resize and convert images from a terminal or create several sizes in one run.
+group: Integrations
+order: 12.1
 ---
 
-Both need the source code, which isn't public yet. These steps are for when it is.
+The native CLI reads JPEG, WebP, PNG and GIF files. Use it from a shell, a build script or a server process.
 
-## Linux program
+## Install
 
-Build it from a copy of the repository. You need Linux, Blood 0.0.24, Clang 16 or later and a C11 compiler.
+Check [GitHub Releases](https://github.com/micrographhq/micrograph/releases) for an archive matching your operating system and processor. If one is available, download it and its `.sha256` file. For example, on Linux x64, run these commands in the download directory.
 
 ```sh
-npm run build:native
-out/micrograph input.jpg result.webp --size 800 --quality 80
-out/micrograph input.jpg --sizes 160,400,800,1600
+sha256sum -c micrograph-linux-x64.tar.gz.sha256
+tar -xzf micrograph-linux-x64.tar.gz
+export PATH="$PWD/micrograph-linux-x64:$PATH"
 ```
+
+Keep the executable and its shared library in the same directory. The command above adds that directory to your current shell’s path. If there’s no matching download and you have the source, [build the CLI with Blood](/docs/blood).
+
+## Resize and convert
+
+```sh
+micrograph input.jpg result.webp --size 800 --quality 80
+```
+
+This fits the image inside 800 × 800 pixels while preserving its proportions. The output extension selects JPEG (`.jpg` or `.jpeg`), WebP (`.webp`) or PNG (`.png`). Existing files are never overwritten.
+
+## Create multiple sizes
+
+```sh
+micrograph input.jpg preview.webp --sizes 160,400,800
+```
+
+This writes `preview-160.webp`, `preview-400.webp` and `preview-800.webp`. Omit the output name to write JPEGs beside the input, such as `input-160.jpg`.
+
+## Options
 
 | Option | Purpose |
 | --- | --- |
 | `--size` | Fits the image inside a square. 1 to 4096, default 800 |
-| `--sizes` | Up to eight sizes in one run, in place of `--size` |
+| `--sizes` | Up to eight distinct sizes in one run, in place of `--size` |
 | `--quality` | 1 to 100, default 80 |
-
-- The output's extension chooses the format: `.jpg`, `.jpeg`, `.webp` or `.png`.
-- `--sizes` adds each size to the name, as in `input-160.jpg`. Give an output name too to change the name and format.
-- Existing files are never overwritten.
-- Keep `libmicrograph.so` in the same folder as the program.
-
-## From Blood
-
-Blood has no package registry, so add the engine from a Git tag of the repository. Put the tag in place of `<tag>`:
-
-```sh
-blood pkg add github:micrographhq/micrograph@<tag> --path engine/thumb --name thumb --allow-ffi \
-  --allow-callback thumb_inspect --allow-callback thumb_make --allow-callback thumb_pixels
-blood pkg lock
-```
-
-Then resize the bytes of an image:
-
-```blood
-thumb.make(mut bytes.slice_mut(0, bytes.len()),
-  image.jpeg.Fit { width: 800, height: 800, cover: false, x: 0.5, y: 0.5 }, 80, 100, true)
-```
-
-The last three values are the quality, the margin, and `true` for WebP or `false` for JPEG.

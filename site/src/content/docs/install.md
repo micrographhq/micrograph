@@ -14,6 +14,8 @@ npm install @micrograph/core
 
 It reads JPEG, WebP, PNG and GIF, and writes JPEG, WebP and PNG.
 
+For shell scripts and server jobs, see the [native CLI](/docs/cli).
+
 ## Node
 
 ```js

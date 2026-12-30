@@ -218,3 +218,15 @@ decoded once for all of them. If a later output already exists, earlier files re
 Keep `libmicrograph.so` on Linux or `libmicrograph.dylib` on macOS beside the executable. The extension selects JPEG, WebP or PNG. The CLI
 preserves existing files and only creates new output paths. The parity check compares native
 and Wasm output on bundled fixtures. Append input paths with `npm run test:native -- image.png`.
+
+### CLI release archives
+
+Run `sh native/package.sh` from a clean checkout of the release tag on each target machine. It builds the CLI, checks native and Wasm parity, and tests the executable with its shared library outside the build tree. It packages both files with the licenses and notices.
+
+For example, to attach the Linux x64 build to an existing draft GitHub Release, set `TAG` to the release tag and run
+
+```sh
+gh release upload "${TAG:?set the release tag}" out/micrograph-linux-x64.tar.gz out/micrograph-linux-x64.tar.gz.sha256
+```
+
+Use the filenames printed by the script for other platforms. Record the build OS version in the release notes. Downloads follow the repository’s access settings.
