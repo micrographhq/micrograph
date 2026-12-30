@@ -82,6 +82,8 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
     ['worker/public/quality/index.html', /<meta name="robots" content="noindex, nofollow">/],
     ['worker/public/llms.txt', /# Micrograph/],
     ['worker/public/llms-full.txt', /@micrograph\/vite/],
+    ['worker/public/llms.txt', /\/docs\/uploads/],
+    ['worker/public/llms-full.txt', /# Processing uploads/],
     ['worker/public/docs.md', /npm install @micrograph\/core/],
     ['worker/public/docs/vue.md', /import \{ Image \} from '@micrograph\/vue'/],
     ['worker/public/sitemap-index.xml', /sitemap-0\.xml/],

@@ -5,7 +5,7 @@ const SITE = 'https://micrograph.dev';
 const GROUPS = ['Start', 'Integrations', 'Internals'] as const;
 
 export const GET: APIRoute = async () => {
-  const docs = (await getCollection('docs')).filter((d) => !d.data.hidden).sort((a, b) => a.data.order - b.data.order);
+  const docs = (await getCollection('docs')).sort((a, b) => a.data.order - b.data.order);
 
   const sections = GROUPS.map((group) => {
     const items = docs

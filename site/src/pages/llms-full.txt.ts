@@ -5,7 +5,7 @@ import { fullLinks } from '../markdown';
 const SITE = 'https://micrograph.dev';
 
 export const GET: APIRoute = async () => {
-  const docs = (await getCollection('docs')).filter((d) => !d.data.hidden).sort((a, b) => a.data.order - b.data.order);
+  const docs = (await getCollection('docs')).sort((a, b) => a.data.order - b.data.order);
 
   const chunks = docs.map((entry) => {
     const url = entry.id === 'install' ? `${SITE}/docs/` : `${SITE}/docs/${entry.id}/`;
