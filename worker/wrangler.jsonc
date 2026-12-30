@@ -25,5 +25,15 @@
   "ratelimits": [
     { "name": "LIMITER", "namespace_id": "7301", "simple": { "limit": 60, "period": 60 } },
     { "name": "IMAGE_LIMITER", "namespace_id": "7302", "simple": { "limit": 300, "period": 60 } }
-  ]
+  ],
+  // Pull request previews get none of the settings above, so they are repeated here. The Worker only reads the
+  // bucket, so previews can share it. Their rate limits are counted apart from the live site's.
+  "previews": {
+    "vars": { "OPEN_FOR_TESTING": "yes" },
+    "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "micrograph-images" }],
+    "ratelimits": [
+      { "name": "LIMITER", "namespace_id": "7303", "simple": { "limit": 60, "period": 60 } },
+      { "name": "IMAGE_LIMITER", "namespace_id": "7304", "simple": { "limit": 300, "period": 60 } }
+    ]
+  }
 }
