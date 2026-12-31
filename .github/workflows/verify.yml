@@ -15,3 +15,21 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm install
       - run: npm run verify
+  blood:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install the workspace compiler
+        run: |
+          version=$(node native/check-blood.mjs --version)
+          archive="blood-$version-linux-x86_64.tar.gz"
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v$version/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: npm run check:blood -- --tracked
+      - run: blood check && blood lint --dead && blood test
+      - run: cd packages/moderation/engine && blood check && blood test
+      - run: sh server-blood/build.sh
+      - run: cd out/server-blood && blood test --frozen

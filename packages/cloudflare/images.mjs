@@ -102,7 +102,7 @@ export function createImages(resize, options = {}, source) {
     }
     if (s3 && !validImageName(name)) return new Response('No such image', { status: 404 });
     const options = readOptions(url.searchParams, { widths, auto: true });
-    if (!options) return new Response('Bad size, dpr, quality, format, fit or position', { status: 400 });
+    if (!options) return new Response('Bad size, dpr, quality, format, fit, position, crop or enlarge', { status: 400 });
     const version = url.searchParams.get('v') ?? '';
     if (version.length > 100) return new Response('The version is too long', { status: 400 });
     const negotiated = options.format === 'auto';

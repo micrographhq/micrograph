@@ -103,7 +103,12 @@ priv fn open_origin(args: Cli) -> Origin needs { std.sys.Fs, std.sys.Env } fails
         (.Some(root), .None) if !s3 => .Folder(std.sys.Fs.resolve(root) catch { e => fail Stop { message: "cannot open $root: $e" } }),
         (.None, .Some(name)) => {
             let zone = args.s3_region ?? std.sys.Env.var("AWS_REGION") ?? ""
-            let bucket = open_bucket(name, zone, args.s3_endpoint ?? "", args.s3_prefix ?? "", args.s3_path_style) catch { BadBucket { message } => fail Stop { message } }
+            let location = Location {
+                endpoint: (args.s3_endpoint ?? "").clone(),
+                prefix: (args.s3_prefix ?? "").clone(),
+                path_style: args.s3_path_style,
+            }
+            let bucket = open_bucket(name, zone, move location) catch { BadBucket { message } => fail Stop { message } }
             bucket.id = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
             bucket.secret = std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? ""
             bucket.token = std.sys.Env.var("AWS_SESSION_TOKEN") ?? ""

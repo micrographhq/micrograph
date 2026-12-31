@@ -30,6 +30,12 @@ await thumbnail(image, { crop: { left: 0.4, top: 0.1, width: 0.2, height: 0.3 },
 
 The numbers go from 0 to 1 across and down the upright image, and the box must be inside it. A small box gives a small result, unless you also pass `enlarge: true`. It doesn't go with `position: 'smart'`.
 
+In an [image address](/docs/cloudflare/#address-options), the numbers are left, top, width and height:
+
+```html
+<img src="https://images.example.com/img/team/ana.jpg?crop=0.4,0.1,0.2,0.3&width=160&height=160&enlarge=1" alt="Ana">
+```
+
 ## Face-aware smart crops
 
 `position: 'smart'` has face detection built into the same WebAssembly engine, with no separate models, extra packages or external APIs. It runs locally in Node, browsers and Cloudflare Workers, framing faces first and falling back to colour and detail when there are none.

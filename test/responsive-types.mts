@@ -1,4 +1,4 @@
-import { createMicrograph, getImageProps, type StaticImage } from '@micrograph/core/responsive';
+import { createMicrograph, getImageProps, micrographProvider, type StaticImage } from '@micrograph/core/responsive';
 import { decodeBlurhash } from '@micrograph/core/blurhash';
 
 declare const hero: StaticImage;
@@ -10,6 +10,8 @@ const element: HTMLImageElement = Object.assign(new Image(), { src: img.src, src
 const type: string | undefined = sources[0]?.type;
 getImageProps({ src: cover, width: '80', height: 80, position: [0.5, 0.2] });
 getImageProps({ src: 'a.jpg', provider: ({ src, width }) => `https://cdn.example/${width}/${src}` });
+
+micrographProvider()({ src: 'a.jpg', crop: { left: 0, top: 0, width: 0.5, height: 1 }, enlarge: true, format: 'webp' });
 
 // @ts-expect-error AVIF is not written
 getImageProps({ src: 'a.jpg', format: 'avif' });

@@ -334,7 +334,7 @@ priv fn feed_set(w: u32, h: u32, frame: WebpFrame, lossy: bool, has_alpha: bool,
 
 /// Whether any of `jobs` writes a format that keeps transparency.
 priv fn shows_alpha(jobs: [jpeg.Job]) -> bool {
-    for job in jobs { if job.format == .Webp || job.format == .Png { return true } }
+    for job in jobs { if job.format == .Webp || job.format == .Png || job.format == .Pixels { return true } }
     false
 }
 

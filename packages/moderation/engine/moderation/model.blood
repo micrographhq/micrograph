@@ -1,0 +1,130 @@
+namespace moderation
+
+// The model file: Marqo's network, a small vision transformer that looks at 24 x 24 patches of 16 x 16 pixels, with one
+// more token for the answer.
+
+/// The side of the square the network looks at.
+const SIDE: u64 = 384
+const PATCH: u64 = 16
+const ACROSS: u64 = 24
+const TOKENS: u64 = 577
+const WIDTH: u64 = 192
+const HEAD: u64 = 64
+const DEPTH: u64 = 12
+/// Numbers worked on at once.
+const LANES: u64 = 8
+
+/// Rounded up to fill the last panel.
+@inline(always)
+priv fn room(n: u64) -> u64 { (n + LANES - 1) / LANES * LANES }
+
+/// A layer's weights and what it adds to each output. A `dense` layer's weights are in panels: for eight outputs at a
+/// time, all inputs in order. The others have every output in order for each input.
+struct Layer { weights: Vec<f32>, bias: Vec<f32> }
+
+/// The network as it runs: the patches' layer, the places, then six layers for each block, a norm and the answer.
+pub struct Model { layers: Vec<Layer> }
+
+/// A weight's code depends on the size of those before and above it: this is where one context gives way to the next, for
+/// both sizes together, in 256ths.
+priv const NEARBY: [i32; 9] = [76, 153, 256, 384, 563, 819, 1228, 2048, 3584]
+
+/// The step that quarter powers of two `log` stand for.
+priv fn step(log: i32) -> f64 { std.f64.exp2(log.to_f64() / 4.0) }
+
+/// `n` rows of `n` samples from their cosine waves, lowest first.
+priv fn samples(waves: [f32], n: u64) -> Vec<f32> {
+    let table: Vec<f32> = Vec.with_capacity(n * n)
+    for k in 0..n {
+        let scale = (if k == 0 { 1.0 } else { 2.0 }) / n.to_f64()
+        for i in 0..n { table.push((scale.sqrt() * std.f64.cos(3.141592653589793 * ((2 * i + 1) * k).to_f64() / (2 * n).to_f64())).to_f32()) }
+    }
+    let x = waves.to_vec()
+    // Down the columns, then again once the picture lies on its side.
+    for _ in 0..2u64 {
+        let turned: Vec<f32> = Vec.filled(n * n, 0.0)
+        for across in 0..n {
+            for k in 0..n {
+                let v = x[k * n + across]
+                for i in 0..n { turned[across * n + i] += v * table[k * n + i] }
+            }
+        }
+        x = turned
+    }
+    x
+}
+
+/// The next layer, laid out as in `Layer`. Its steps differ by input as well as output. `wave` turns one output's weights
+/// from waves to samples.
+priv fn layer(mut r: Reader, outputs: u64, inputs: u64, dense: bool, wave: fn([f32]) -> Vec<f32>) -> Layer {
+    let odds = Odds { quick: Vec.filled(CONTEXT * 13, 32768), slow: Vec.filled(CONTEXT * 13, 32768) }
+    let shift = std.f64.exp2(number(mut r, mut odds, 12).to_f64())
+    let rows: Vec<f64> = []
+    let log: i32 = 0
+    for _ in 0..outputs { log += number(mut r, mut odds, 10); rows.push(step(log)) }
+    let columns: Vec<f64> = []
+    log = 0
+    for _ in 0..inputs { log += number(mut r, mut odds, 11); columns.push(step(log)) }
+    let padded = room(outputs)
+    let bias: Vec<f32> = Vec.filled(padded, 0.0)
+    for o in 0..outputs { bias[o] = (number(mut r, mut odds, 12).to_f64() * shift).to_f32() }
+    let weights: Vec<f32> = Vec.filled(padded * inputs, 0.0)
+    let above: Vec<i32> = Vec.filled(inputs, 256)
+    let before: i32 = 256
+    let row: Vec<f32> = Vec.filled(inputs, 0.0)
+    for o in 0..outputs {
+        for i in 0..inputs {
+            let kind: u64 = 0
+            while kind < 9 && before + above[i] >= NEARBY[kind] { kind += 1 }
+            let v = number(mut r, mut odds, kind)
+            let size = std.num.min<i32>(v.abs(), 30) * 256
+            before += (size - before) >> 4
+            above[i] += (size - above[i]) >> 3
+            row[i] = (v.to_f64() * rows[o] * columns[i]).to_f32()
+        }
+        let done = wave(row)
+        for i in 0..inputs { weights[if dense { (o / LANES * inputs + i) * LANES + o % LANES } else { i * outputs + o }] = done[i] }
+    }
+    Layer { weights: move weights, bias: move bias }
+}
+
+priv fn as_is(x: [f32]) -> Vec<f32> { x.to_vec() }
+
+/// The first token's weight, then a picture of the others'.
+priv fn places(x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = [x[0]]
+    for v in samples(x[1..TOKENS], ACROSS) { out.push(v) }
+    out
+}
+
+/// A patch of colour from its waves of brightness, red against blue, and green against both.
+priv fn patch(x: [f32]) -> Vec<f32> {
+    let area = PATCH * PATCH
+    let part: Vec<f32> = Vec.filled(area, 0.0)
+    let out: Vec<f32> = Vec.filled(area * 3, 0.0)
+    let mixing: [f32; 9] = [0.57735027, 0.57735027, 0.57735027, 0.70710678, 0.0, -0.70710678, 0.40824829, -0.81649658, 0.40824829]
+    for k in 0..3u64 {
+        for i in 0..area { part[i] = x[i * 3 + k] }
+        let shown = samples(part, PATCH)
+        for i in 0..area { for c in 0..3u64 { out[i * 3 + c] += shown[i] * mixing[k * 3 + c] } }
+    }
+    out
+}
+
+/// Unpacks a model file, or nothing if it is cut short or has something after its end.
+pub fn Model.read(bytes: [u8]) -> Option<Model> {
+    let r = Reader.new(bytes)
+    let layers: Vec<Layer> = [layer(mut r, WIDTH, PATCH * PATCH * 3, true, patch), layer(mut r, WIDTH, TOKENS, false, places)]
+    for _ in 0..DEPTH {
+        layers.push(layer(mut r, WIDTH, 1, false, as_is))
+        layers.push(layer(mut r, WIDTH * 3, WIDTH, true, as_is))
+        layers.push(layer(mut r, WIDTH, WIDTH, true, as_is))
+        layers.push(layer(mut r, WIDTH, 1, false, as_is))
+        layers.push(layer(mut r, WIDTH * 4, WIDTH, true, as_is))
+        layers.push(layer(mut r, WIDTH, WIDTH * 4, true, as_is))
+    }
+    layers.push(layer(mut r, WIDTH, 1, false, as_is))
+    layers.push(layer(mut r, 2, WIDTH, true, as_is))
+    if r.at != bytes.len() { return .None }
+    .Some(Model { layers: move layers })
+}

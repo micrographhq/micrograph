@@ -3,6 +3,7 @@ import { readBody } from '../../packages/cloudflare/body.mjs';
 import { readOptions } from '../../responsive/address.mjs';
 import { createImages } from '../../packages/cloudflare/images.mjs';
 import { createResizer } from '../../packages/cloudflare/resizer.mjs';
+import { createAlphabet } from './alphabet.js';
 import { examples, page, stored } from './page.js';
 
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -40,7 +41,8 @@ async function fromBucket(name, request, env, ctx, diagnostics = {}) {
   return bytes;
 }
 
-export function createHandler(wasm) {
+export function createHandler(wasm, cells) {
+  const alphabet = createAlphabet(cells);
   const resize = createResizer(load, wasm);
   const images = createImages(resize, { host: 'micrograph.dev', entrypoint: 'Images' });
   return { fetch, images: images.cached };
@@ -68,11 +70,13 @@ export function createHandler(wasm) {
 
   // POST a JPEG, WebP, PNG or GIF with `Authorization: Bearer <MICROGRAPH_KEY>`, get a thumbnail. ?size=800&dpr=2&quality=80&format=webp
   // ?width=400&height=400 crops to fill instead. Add &position=top to choose the part it keeps, or &fit=inside to keep the whole image.
+  // ?crop=0.2,0.1,0.4,0.4 cuts out a part first: left, top, width and height, from 0 to 1. &enlarge=1 lets a small one grow.
   // ?example=<name> resizes one of the page's samples, with no body.
   // GET /examples/<name>.jpg is one of the samples in R2. The others are static files.
   // The key is not needed while OPEN_FOR_TESTING is 'yes' in wrangler.jsonc.
   // GET / serves a page for trying it from a browser, with static previews built by prepare.mjs.
   // Static Astro pages (/compare, /docs/*, /sitemap-index.xml, /robots.txt, /llms.txt) are served from ASSETS.
+  // GET /alphabet is one of those too, with a preview for its ?text=. GET /alphabet.png is the image in that preview.
   // Any other GET is answered with site/src/pages/404.astro.
   // GET /img/<name> resizes an image from the IMAGES bucket, see packages/cloudflare/images.mjs.
   async function answer(request, env, ctx) {
@@ -96,6 +100,8 @@ export function createHandler(wasm) {
         },
       });
     }
+    if (reading && /^\/alphabet\/?$/.test(pathname)) return alphabet.page(request, env);
+    if (reading && pathname === '/alphabet.png') return alphabet.image(request, env);
     if (reading && pathname.startsWith('/img/')) {
       const response = await images.fetch(request, env, ctx);
       // Recheck the edge on each demo run without changing the shared variant or browser caching for regular URLs.
@@ -122,7 +128,7 @@ export function createHandler(wasm) {
     const expected = Number(request.headers.get('content-length'));
     if (expected > MAX_BYTES) return new Response('Too large', { status: 413 });
     const options = readOptions(searchParams);
-    if (!options) return new Response('Expected whole numbers for quality and for either size or width and height, a number for dpr, jpeg, webp or png for format, cover (with both width and height) or inside for fit, and for a crop a position such as top, bottom-left or 0.5,0.2', { status: 400 });
+    if (!options) return new Response('Expected whole numbers for quality and for either size or width and height, a number for dpr, jpeg, webp or png for format, cover (with both width and height) or inside for fit, and for a crop a position such as top, bottom-left or 0.5,0.2. crop is left,top,width,height from 0 to 1 inside the image, without position=smart, and enlarge is 1 or 0', { status: 400 });
     const sample = searchParams.get('example');
     if (sample !== null && !isStored(sample) && !examples.some(([example]) => example === sample)) return new Response('No such example', { status: 404 });
     const diagnostics = {};

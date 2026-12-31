@@ -53,9 +53,9 @@ priv fn resize(bytes: [u8], o: Options) -> (Vec<u8>, Format) fails { image.Error
     let format = if o.format is .Auto { if head.has_alpha { Format.Png } else { Format.Jpeg } } else { o.format }
     let smart = o.x < 0.0
     let request = thumb.Request {
-        width: o.width, height: o.height, cover: o.cover, enlarge: false, smart,
+        width: o.width, height: o.height, cover: o.cover, enlarge: o.enlarge, smart,
         x: if smart { 0.5 } else { o.x }, y: if smart { 0.5 } else { o.y },
-        area: image.jpeg.Area { left: 0.0, top: 0.0, width: 1.0, height: 1.0 },
+        area: o.area,
         quality: o.quality, margin: 100,
         format: .Some(match format { .Webp => .Webp, .Png => .Png, _ => .Jpeg }),
     }

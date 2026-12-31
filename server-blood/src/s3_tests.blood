@@ -1,7 +1,7 @@
 namespace server
 
 priv fn example(name: str, endpoint: str, prefix: str, path_style: bool) -> Bucket fails { BadBucket } {
-    let b = open_bucket(name, "us-east-1", endpoint, prefix, path_style)?
+    let b = open_bucket(name, "us-east-1", Location { endpoint: endpoint.clone(), prefix: prefix.clone(), path_style })?
     b.id = "AKIAIOSFODNN7EXAMPLE"
     b.secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
     b
@@ -28,7 +28,7 @@ test "finds a bucket's address" {
 test "refuses other addresses" {
     for (name, endpoint, prefix) in [("", "", ""), ("a/b", "", ""), ("a", "http://example.com", ""), ("a", "http://127.example.com", ""), ("a", "https://user:pw@example.com", ""),
         ("a", "https://example.com/path", ""), ("a", "https://example.com?x", ""), ("a", "ftp://example.com", ""), ("a", "a:b", ""), ("a", "", "../b"), ("a", "", "/b"), ("a", "", "b//")] {
-        let refused = try { let _ = open_bucket(name, "auto", endpoint, prefix, true)?; false } catch { BadBucket { .. } => true }
+        let refused = try { let _ = open_bucket(name, "auto", Location { endpoint: endpoint.clone(), prefix: prefix.clone(), path_style: true })?; false } catch { BadBucket { .. } => true }
         assert refused
     }
 }

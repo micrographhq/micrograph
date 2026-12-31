@@ -81,6 +81,30 @@ test('malformed numbers are refused, not replaced by defaults', async () => {
   assert.equal(resizes.length, 0);
 });
 
+test('crop cuts out a part first, and enlarge lets it grow', async () => {
+  const { get, resizes, cached } = deploy();
+  const crop = { left: 0.2, top: 0.1, width: 0.4, height: 0.4 };
+  const image = 'crop=0.2,0.1,0.4,0.4&width=1200&height=1200';
+  const large = await get(`/img/cover.jpg?${image}&enlarge=1`);
+  assert.equal(large.status, 200);
+  assert.deepEqual(new Uint8Array(await large.arrayBuffer()), engine.thumbnail(files['cover.jpg'], { crop, width: 1200, height: 1200, enlarge: true }));
+  // Each is a result of its own, and 0 is the same as leaving `enlarge` out.
+  for (const [query, count] of [[image, 2], [image + '&enlarge=0', 2], [image + '&enlarge=true', 2], ['width=1200&height=1200&enlarge=1', 3], ['width=1200&height=1200', 4]]) {
+    const { status } = await get('/img/cover.jpg?' + query);
+    assert.deepEqual([status, resizes.length], [200, count], query);
+  }
+  // Results kept from before these options existed still count.
+  assert.ok([...cached.keys()].some(key => key.endsWith('?width=1200&height=1200&fit=cover&quality=80&format=jpeg&position=0.5%2C0.5')));
+  const read = query => readOptions(new URLSearchParams(query), { widths: [400] });
+  assert.deepEqual(read(image + '&enlarge=1'), { fit: 'cover', width: 400, height: 400, dpr: 1, quality: 80, format: 'jpeg', crop, enlarge: true });
+  assert.deepEqual(read('width=300&crop=0,0,1,1').crop, { left: 0, top: 0, width: 1, height: 1 });
+  assert.equal((await get('/img/cover.jpg?crop=0,0,1e-9,1e-9&size=16&enlarge=1')).status, 200);
+  for (const query of ['crop=0,0,1', 'crop=0,0,1,1,1', 'crop=0,0,,1', 'crop=0,0,x,1', 'crop=0.7,0,0.4,1', 'crop=-0.1,0,0.5,1', 'crop=0,0,0,1', 'crop=0,0,Infinity,1',
+    'crop=0,0,1,1&width=80&height=80&position=smart', 'enlarge=2', 'enlarge=yes', 'enlarge=toString']) {
+    assert.equal((await get('/img/cover.jpg?' + query)).status, 400, query);
+  }
+});
+
 test('allowed widths round up, and keep the shape of a crop', () => {
   const read = (query, widths = [100, 400, 1600]) => {
     const { size, width, height, dpr } = readOptions(new URLSearchParams(query), { widths });

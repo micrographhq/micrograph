@@ -20,6 +20,7 @@ node_modules/
 /worker/public/_astro/
 /worker/public/compare/
 /worker/public/quality/
+/worker/public/alphabet/
 /worker/public/docs/
 /worker/public/docs.md
 /worker/public/llms.txt

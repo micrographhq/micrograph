@@ -1,0 +1,280 @@
+namespace moderation
+
+/// Rows to take through a step at a time, so that they stay in the cache.
+priv const ROWS: u64 = 8
+
+/// Further than any number here goes.
+priv const NONE: f32 = 1000000000.0
+
+@inline(always)
+priv fn keep(v: simd<f32, 8>, lo: simd<f32, 8>, hi: simd<f32, 8>) -> simd<f32, 8> {
+    let a = std.simd.f32x8.select(v > lo, v, lo)
+    std.simd.f32x8.select(a < hi, a, hi)
+}
+
+/// Mixes the `inputs` channels of each pixel in `x` into the outputs of `l`, held between `lo` and `hi`.
+priv fn dense(x: [f32], inputs: u64, l: view Layer, lo: f32, hi: f32, mut out: [f32]) { mix(x, inputs, l.weights, l.bias, lo, hi, mut out) }
+
+/// `dense` with its weights, in panels as in `Layer`, and what it adds.
+priv fn mix(x: [f32], inputs: u64, weights: [f32], added: [f32], lo: f32, hi: f32, mut out: [f32]) {
+    let outputs = added.len()
+    let pixels = x.len() / inputs
+    let low = std.simd.f32x8.splat(lo)
+    let high = std.simd.f32x8.splat(hi)
+    for block in 0..outputs / LANES {
+        let w = weights[block * inputs * LANES..(block + 1) * inputs * LANES]
+        let bias = std.simd.f32x8.load_slice(added, block * LANES)
+        let p: u64 = 0
+        while p + 4 <= pixels {
+            let x0 = x[p * inputs..(p + 1) * inputs]
+            let x1 = x[(p + 1) * inputs..(p + 2) * inputs]
+            let x2 = x[(p + 2) * inputs..(p + 3) * inputs]
+            let x3 = x[(p + 3) * inputs..(p + 4) * inputs]
+            let a = bias
+            let b = bias
+            let c = bias
+            let d = bias
+            for i in 0..inputs {
+                let v = std.simd.f32x8.load_slice(w, i * LANES)
+                a = a + v * std.simd.f32x8.splat(x0[i])
+                b = b + v * std.simd.f32x8.splat(x1[i])
+                c = c + v * std.simd.f32x8.splat(x2[i])
+                d = d + v * std.simd.f32x8.splat(x3[i])
+            }
+            let at = p * outputs + block * LANES
+            std.simd.f32x8.store_slice(keep(a, low, high), mut out, at)
+            std.simd.f32x8.store_slice(keep(b, low, high), mut out, at + outputs)
+            std.simd.f32x8.store_slice(keep(c, low, high), mut out, at + outputs * 2)
+            std.simd.f32x8.store_slice(keep(d, low, high), mut out, at + outputs * 3)
+            p += 4
+        }
+        while p < pixels {
+            let x0 = x[p * inputs..(p + 1) * inputs]
+            let a = bias
+            for i in 0..inputs { a = a + std.simd.f32x8.load_slice(w, i * LANES) * std.simd.f32x8.splat(x0[i]) }
+            std.simd.f32x8.store_slice(keep(a, low, high), mut out, p * outputs + block * LANES)
+            p += 1
+        }
+    }
+}
+
+/// Gives each token in `x` a mean of 0 and a spread of 1, then the scale and shift of `l`.
+priv fn norm(x: [f32], l: view Layer, mut out: [f32]) {
+    for t in 0..x.len() / WIDTH {
+        let from = x[t * WIDTH..(t + 1) * WIDTH]
+        let sum = std.simd.f32x8.splat(0.0)
+        for i in 0..WIDTH / LANES { sum = sum + std.simd.f32x8.load_slice(from, i * LANES) }
+        let mean = std.simd.f32x8.splat(std.simd.f32x8.reduce_add(sum) / WIDTH.to_f32())
+        let square = std.simd.f32x8.splat(0.0)
+        for i in 0..WIDTH / LANES {
+            let off = std.simd.f32x8.load_slice(from, i * LANES) - mean
+            square = square + off * off
+        }
+        let scale = std.simd.f32x8.splat(1.0 / (std.simd.f32x8.reduce_add(square) / WIDTH.to_f32() + 0.000001).sqrt())
+        for i in 0..WIDTH / LANES {
+            let v = (std.simd.f32x8.load_slice(from, i * LANES) - mean) * scale
+            std.simd.f32x8.store_slice(v * std.simd.f32x8.load_slice(l.weights, i * LANES) + std.simd.f32x8.load_slice(l.bias, i * LANES), mut out, t * WIDTH + i * LANES)
+        }
+    }
+}
+
+/// The GELU of every value, from Abramowitz and Stegun's 7.1.28 for the error function, which is within 0.0000003.
+priv fn gelu(mut x: [f32]) {
+    let zero = std.simd.f32x8.splat(0.0)
+    let one = std.simd.f32x8.splat(1.0)
+    let half = std.simd.f32x8.splat(0.5)
+    for i in 0..x.len() / LANES {
+        let v = std.simd.f32x8.load_slice(x, i * LANES)
+        let size = std.simd.f32x8.select(v < zero, zero - v, v)
+        // Far out the power below would pass the largest number.
+        let a = std.simd.f32x8.min(size * std.simd.f32x8.splat(0.70710678), std.simd.f32x8.splat(6.0))
+        let p = std.simd.f32x8.splat(0.0000430638) * a + std.simd.f32x8.splat(0.0002765672)
+        p = p * a + std.simd.f32x8.splat(0.0001520143)
+        p = p * a + std.simd.f32x8.splat(0.0092705272)
+        p = p * a + std.simd.f32x8.splat(0.0422820123)
+        p = p * a + std.simd.f32x8.splat(0.0705230784)
+        p = p * a + one
+        p = p * p
+        p = p * p
+        p = p * p
+        p = p * p
+        // Half of what lies beyond `size` on either side.
+        let tail = half / p
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(v < zero, v * tail, v - v * tail), mut x, i * LANES)
+    }
+}
+
+/// Turns a row into shares that add up to 1.
+priv fn shares(mut row: [f32]) {
+    let panels = row.len() / LANES
+    let most = std.simd.f32x8.splat(-NONE)
+    for i in 0..panels { most = std.simd.f32x8.max(most, std.simd.f32x8.load_slice(row, i * LANES)) }
+    let top = std.simd.f32x8.splat(std.simd.f32x8.reduce_max(most))
+    let one = std.simd.f32x8.splat(1.0)
+    let least = std.simd.f32x8.splat(-24.0)
+    let sum = std.simd.f32x8.splat(0.0)
+    for i in 0..panels {
+        // e^x is (e^(x / 64))^64, and that power needs only a few terms.
+        let x = std.simd.f32x8.load_slice(row, i * LANES) - top
+        let a = std.simd.f32x8.max(x, least) * std.simd.f32x8.splat(0.015625)
+        let p = a * std.simd.f32x8.splat(0.0013888889) + std.simd.f32x8.splat(0.0083333333)
+        p = p * a + std.simd.f32x8.splat(0.0416666667)
+        p = p * a + std.simd.f32x8.splat(0.1666666667)
+        p = p * a + std.simd.f32x8.splat(0.5)
+        p = p * a + one
+        p = p * a + one
+        p = p * p
+        p = p * p
+        p = p * p
+        p = p * p
+        p = p * p
+        p = p * p
+        p = std.simd.f32x8.select(x < least, std.simd.f32x8.splat(0.0), p)
+        sum = sum + p
+        std.simd.f32x8.store_slice(p, mut row, i * LANES)
+    }
+    let scale = std.simd.f32x8.splat(1.0 / std.simd.f32x8.reduce_add(sum))
+    for i in 0..panels { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(row, i * LANES) * scale, mut row, i * LANES) }
+}
+
+/// What every token takes from the others. `x` has each token's question, key and value, and `sizes` how many tokens
+/// each has been merged from, so that it counts as that many.
+priv fn attention(x: [f32], sizes: [f32], queries: u64, mut out: [f32]) {
+    let tokens = sizes.len()
+    let all = room(tokens)
+    let keys: Vec<f32> = Vec.filled(all * HEAD, 0.0)
+    let values: Vec<f32> = Vec.filled(all * HEAD, 0.0)
+    let weight: Vec<f32> = Vec.filled(all, -NONE)
+    for t in 0..tokens { weight[t] = std.f32.ln(sizes[t]) }
+    let none = [0.0f32; 64]
+    let asked: Vec<f32> = Vec.filled(ROWS * HEAD, 0.0)
+    let seen: Vec<f32> = Vec.filled(ROWS * all, 0.0)
+    let answer: Vec<f32> = Vec.filled(ROWS * HEAD, 0.0)
+    for h in 0..WIDTH / HEAD {
+        for t in 0..tokens {
+            let at = t * WIDTH * 3 + WIDTH + h * HEAD
+            let k = x[at..at + HEAD]
+            let v = x[at + WIDTH..at + WIDTH + HEAD]
+            // Both are weights in panels: a token's key is an output's, and its value an input's.
+            for i in 0..HEAD {
+                keys[(t / LANES * HEAD + i) * LANES + t % LANES] = k[i] * 0.125
+                values[(i / LANES * all + t) * LANES + i % LANES] = v[i]
+            }
+        }
+        let from: u64 = 0
+        while from < queries {
+            let count = std.num.min<u64>(ROWS, queries - from)
+            for n in 0..count { for i in 0..HEAD { asked[n * HEAD + i] = x[(from + n) * WIDTH * 3 + h * HEAD + i] } }
+            mix(asked[0..count * HEAD], HEAD, keys, weight, -NONE, NONE, mut seen[0..count * all])
+            for n in 0..count { shares(mut seen[n * all..(n + 1) * all]) }
+            mix(seen[0..count * all], all, values, none, -NONE, NONE, mut answer[0..count * HEAD])
+            for n in 0..count { for i in 0..HEAD { out[(from + n) * WIDTH + h * HEAD + i] = answer[n * HEAD + i] } }
+            from += count
+        }
+    }
+}
+
+/// An even token, and the odd one whose key is most like its own.
+@derive(Copy)
+priv struct Pair { likeness: f32, even: u64, odd: u64 }
+
+/// Merges the `merges` even tokens that are most like an odd one into it. The first token has the answer, and stays.
+/// `asked` is as for `attention`. The method is Token Merging, by Bolya and others.
+priv fn merge(mut x: Vec<f32>, mut sizes: Vec<f32>, asked: [f32], merges: u64) {
+    let tokens = sizes.len()
+    let evens = (tokens + 1) / 2
+    let odds = tokens / 2
+    let all = room(odds)
+    let from: Vec<f32> = Vec.filled(evens * HEAD, 0.0)
+    let to: Vec<f32> = Vec.filled(all * HEAD, 0.0)
+    let key = [0.0f32; 64]
+    for t in 0..tokens {
+        let sum: f32 = 0.0
+        for i in 0..HEAD {
+            let at = t * WIDTH * 3 + WIDTH + i
+            key[i] = asked[at] + asked[at + HEAD] + asked[at + HEAD * 2]
+            sum += key[i] * key[i]
+        }
+        let scale = 1.0 / (sum + 0.000000000001).sqrt()
+        let n = t / 2
+        for i in 0..HEAD {
+            if t % 2 == 0 { from[n * HEAD + i] = key[i] * scale } else { to[(n / LANES * HEAD + i) * LANES + n % LANES] = key[i] * scale }
+        }
+    }
+    let none: Vec<f32> = Vec.filled(all, 0.0)
+    let like: Vec<f32> = Vec.filled(evens * all, 0.0)
+    mix(from, HEAD, to, none, -NONE, NONE, mut like)
+    let pairs: Vec<Pair> = []
+    for e in 1..evens {
+        let best = Pair { likeness: like[e * all], even: e, odd: 0 }
+        for o in 1..odds { if like[e * all + o] > best.likeness { best = Pair { likeness: like[e * all + o], even: e, odd: o } } }
+        pairs.push(best)
+    }
+    pairs.sort_by { a, b => if a.likeness > b.likeness { .Less } else if a.likeness < b.likeness { .Greater } else { .Equal } }
+    let goes: Vec<bool> = Vec.filled(evens, false)
+    for t in 0..tokens { for i in 0..WIDTH { x[t * WIDTH + i] *= sizes[t] } }
+    for p in pairs[0..std.num.min<u64>(merges, (tokens - 1) / 2)] {
+        goes[p.even] = true
+        for i in 0..WIDTH { x[(p.odd * 2 + 1) * WIDTH + i] += x[p.even * 2 * WIDTH + i] }
+        sizes[p.odd * 2 + 1] += sizes[p.even * 2]
+    }
+    let kept: Vec<f32> = Vec.with_capacity(x.len())
+    let grown: Vec<f32> = Vec.with_capacity(tokens)
+    for n in 0..tokens {
+        let t = if n < evens { n * 2 } else { (n - evens) * 2 + 1 }
+        if n < evens && goes[n] { continue }
+        for i in 0..WIDTH { kept.push(x[t * WIDTH + i] / sizes[t]) }
+        grown.push(sizes[t])
+    }
+    x = kept
+    sizes = grown
+}
+
+/// Scores an upright RGB image after resampling to the model square.
+priv fn score(m: view Model, rgb: [u8], width: u64, height: u64, merges: u64) -> f32 {
+    let x: Vec<f32> = Vec.filled(TOKENS * WIDTH, 0.0)
+    let patches: Vec<f32> = Vec.filled(ACROSS * PATCH * PATCH * 3, 0.0)
+    for row in 0..ACROSS {
+        patch_row(rgb, width, height, row, mut patches)
+        let to = (1 + row * ACROSS) * WIDTH
+        dense(patches, PATCH * PATCH * 3, m.layers[0], -NONE, NONE, mut x[to..to + ACROSS * WIDTH])
+    }
+    // The answer's own token is part of its place.
+    for i in 0..x.len() { x[i] += m.layers[1].weights[i] }
+    let even: Vec<f32> = Vec.filled(TOKENS * WIDTH, 0.0)
+    let asked: Vec<f32> = Vec.filled(TOKENS * WIDTH * 3, 0.0)
+    let added: Vec<f32> = Vec.filled(TOKENS * WIDTH, 0.0)
+    let wide: Vec<f32> = Vec.filled(ROWS * WIDTH * 4, 0.0)
+    let sizes: Vec<f32> = Vec.filled(TOKENS, 1.0)
+    for b in 0..DEPTH {
+        let at = 2 + b * 6
+        let end = x.len()
+        norm(x, m.layers[at], mut even[0..end])
+        dense(even[0..end], WIDTH, m.layers[at + 1], -NONE, NONE, mut asked[0..end * 3])
+        // The classifier only reads token zero. It still needs every key and value.
+        let final_block = b + 1 == DEPTH
+        let queries: u64 = if final_block { 1 } else { sizes.len() }
+        let used = queries * WIDTH
+        attention(asked[0..end * 3], sizes, queries, mut even[0..used])
+        dense(even[0..used], WIDTH, m.layers[at + 2], -NONE, NONE, mut added[0..used])
+        for i in 0..used { x[i] += added[i] }
+        if !final_block && merges > 0 { merge(mut x, mut sizes, asked[0..end * 3], merges) }
+        let tokens: u64 = if final_block { 1 } else { sizes.len() }
+        norm(x[0..tokens * WIDTH], m.layers[at + 3], mut even[0..tokens * WIDTH])
+        let from: u64 = 0
+        while from < tokens {
+            let count = std.num.min<u64>(ROWS, tokens - from)
+            dense(even[from * WIDTH..(from + count) * WIDTH], WIDTH, m.layers[at + 4], -NONE, NONE, mut wide[0..count * WIDTH * 4])
+            gelu(mut wide[0..count * WIDTH * 4])
+            dense(wide[0..count * WIDTH * 4], WIDTH * 4, m.layers[at + 5], -NONE, NONE, mut added[from * WIDTH..(from + count) * WIDTH])
+            from += count
+        }
+        for i in 0..tokens * WIDTH { x[i] += added[i] }
+    }
+    let last = m.layers.len() - 2
+    let answer: Vec<f32> = Vec.filled(WIDTH, 0.0)
+    norm(x[0..WIDTH], m.layers[last], mut answer)
+    let out: Vec<f32> = Vec.filled(LANES, 0.0)
+    dense(answer, WIDTH, m.layers[last + 1], -NONE, NONE, mut out)
+    1.0 / (1.0 + std.f32.exp(out[1] - out[0]))
+}

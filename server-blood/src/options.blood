@@ -1,7 +1,7 @@
 namespace server
 
 /// What to make of an image, read from its address.
-@derive(Copy, Eq, Show)
+@derive(Copy)
 priv struct Options {
     width: u32,
     height: u32,
@@ -10,6 +10,9 @@ priv struct Options {
     /// Where to centre a crop, from 0 to 1. Negative for a smart crop.
     x: f64,
     y: f64,
+    /// The part to cut out first, from 0 to 1.
+    area: image.jpeg.Area,
+    enlarge: bool,
     quality: u32,
     format: Format,
     /// The address has a version, so its image never changes.
@@ -34,7 +37,7 @@ priv fn read_query(query: str) -> Map<str, str> fails { BadOptions } {
             NotFound { .. } => break,
             std.Malformed { .. } => fail BadOptions {},
         }
-        let known = match param.key { "width" | "height" | "size" | "quality" | "format" | "position" | "fit" | "dpr" | "v" => true, _ => false }
+        let known = match param.key { "width" | "height" | "size" | "quality" | "format" | "position" | "fit" | "crop" | "enlarge" | "dpr" | "v" => true, _ => false }
         if !known || param.value.is_empty() || found.contains(param.key) { fail BadOptions {} }
         found.insert(param.key.clone(), param.value.clone())
     }
@@ -81,6 +84,16 @@ priv fn read_position(text: str) -> (f64, f64) fails { BadOptions } {
     }
 }
 
+/// The part to cut out first, as `left,top,width,height` from 0 to 1. It must be inside the image.
+priv fn read_crop(text: str) -> image.jpeg.Area fails { BadOptions } {
+    let parts = text.split(",")
+    if parts.len() != 4 { fail BadOptions {} }
+    let area = image.jpeg.Area { left: decimal(parts[0])?, top: decimal(parts[1])?, width: decimal(parts[2])?, height: decimal(parts[3])? }
+    if area.left < 0.0 || area.top < 0.0 || area.width <= 0.0 || area.height <= 0.0 { fail BadOptions {} }
+    if area.left + area.width > 1.0 + 1e-9 || area.top + area.height > 1.0 + 1e-9 { fail BadOptions {} }
+    area
+}
+
 /// Reads a query such as `width=800&format=webp`. Options that are unknown or repeated are refused.
 priv fn read_options(query: str) -> Options fails { BadOptions } {
     let found = read_query(query)?
@@ -117,7 +130,17 @@ priv fn read_options(query: str) -> Options fails { BadOptions } {
         .Some(text) => if cover { read_position(text)? } else { fail BadOptions {} },
         .None => (0.5, 0.5),
     }
-    Options { width: scaled(width, scale), height: scaled(height, scale), cover, x, y, quality, format, versioned: found.contains("v") }
+    let area = match found.get_view("crop") {
+        // A smart crop looks at the whole image.
+        .Some(text) => if x < 0.0 { fail BadOptions {} } else { read_crop(text)? },
+        .None => image.jpeg.WHOLE,
+    }
+    let enlarge = match found.lookup("enlarge") ?? "0" {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => fail BadOptions {},
+    }
+    Options { width: scaled(width, scale), height: scaled(height, scale), cover, x, y, area, enlarge, quality, format, versioned: found.contains("v") }
 }
 
 /// An edge in output pixels. One that was left out only has to fit the largest.

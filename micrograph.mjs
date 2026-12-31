@@ -6,9 +6,18 @@ const FULL = -4;
 const POINT_FIRST = -5;
 const MAX_EDGE = 4096;
 const FORMATS = ['jpeg', 'webp', 'png'];
-const PREVIEW = 3;
-// A 64-pixel preview, which a BlurHash is made from.
-const HASH_PLAN = [64, 64, 0, 0.5, 0.5, 80, 100, PREVIEW, 0, 0, 1, 1];
+const BLURHASH = 6;
+const PIXELS = 5;
+// Store both component counts in the job's quality slot, from 1 through 81.
+function hashPlan([x, y]) {
+  return [64, 64, 0, 0.5, 0.5, x + 9 * (y - 1), 100, BLURHASH, ...WHOLE];
+}
+
+function hashString(bytes, [x, y]) {
+  if (bytes.length !== 4 + 2 * x * y || !bytes[0]) throw new Error('BlurHash requires matching core WASM');
+  return String.fromCharCode(...bytes);
+}
+
 // Where an engine keeps what only our own packages and site use. Registered, so that they need not import it.
 const INTERNAL = Symbol.for('micrograph.internal');
 // Only a smart crop's point, as two numbers.
@@ -142,7 +151,7 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
       // It is always of the whole image, so a size or crop beside it would be ignored.
       const extra = components && Object.keys(options).find(name => !['format', 'componentsX', 'componentsY'].includes(name));
       if (extra) throw new RangeError(`${extra} can't go with format: 'blurhash'`);
-      const one = components ? HASH_PLAN : plan(input, options);
+      const one = components ? hashPlan(components) : plan(input, options);
       const key = one.map((n, i) => i === 5 && one[7] === 2 ? 0 : n).join();
       if (!unique.has(key)) unique.set(key, { one, file: undefined });
       return { result: unique.get(key), components };
@@ -159,7 +168,7 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
     // Each request gets bytes of its own.
     const seen = new Set();
     return wanted.map(({ result, components }) => {
-      if (components) return encodeBlurhash(result.file, ...components);
+      if (components) return hashString(result.file, components);
       if (seen.has(result)) return result.file.slice();
       seen.add(result);
       return result.file;
@@ -210,7 +219,7 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
     blurhash(input, options) {
       if (!(input instanceof Uint8Array)) throw new TypeError('expected JPEG, WebP, PNG or GIF bytes as Uint8Array');
       const components = hashOptions(options);
-      return encodeBlurhash(make(input, [HASH_PLAN])[0], ...components);
+      return hashString(make(input, [hashPlan(components)])[0], components);
     },
     inspect(input) {
       if (!(input instanceof Uint8Array)) throw new TypeError('expected Uint8Array');
@@ -234,6 +243,12 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
       return make(input, [plan(input, options)])[0];
     },
     [INTERNAL]: {
+      moderationFrame(input) {
+        const frame = make(input, [[448, 448, 0, 0.5, 0.5, 80, 100, PIXELS, ...WHOLE]])[0];
+        // Two u16 dimensions, RGB triples and a flag. Reject an older Wasm without the flag.
+        if (frame.length % 3 !== 2) throw new Error('moderation requires matching core WASM');
+        return { pixels: frame.subarray(0, -1), animated: frame.at(-1) !== 0 };
+      },
       /**
        * A result from an image whose pixels you have as 8-bit 4:2:0 samples, as video decoders give them. `head` is a PNG of
        * the whole image's size in 8-bit RGB, with its profile and orientation but no image data. `factors` turn samples into
@@ -299,7 +314,7 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
 
   /** Bytes to set aside for a file. Most need far less than the `careful` amount. */
   function room([, , , , , quality, , format], pixels, careful) {
-    return format === POINT ? 16 : pixels * (format === 2 ? 5 : careful || quality > 90 || format === PREVIEW ? 3 : 1) + 65536;
+    return format === POINT ? 16 : pixels * (format === 2 || format === PIXELS ? 5 : careful || quality > 90 ? 3 : 1) + 65536;
   }
 
   /** Gives each smart crop in `plans` its point, from a decode of its own. */
@@ -474,64 +489,8 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
     // Whole rasters need four bytes per pixel. Progressive coefficient storage
     // varies with reduction level, so this is an admission estimate, not a cap.
     const decode = info.fullRaster ? 4 * source : info.progressive ? source : 0;
-    const estimate = file.input.length + file.length + cap + decode + pixels * (format === 2 ? 18 : format === 1 ? 12 : 5);
+    const estimate = file.input.length + file.length + cap + decode + pixels * (format === 2 || format === PIXELS ? 18 : format === 1 ? 12 : format === BLURHASH ? 32 : 5);
     if (estimate > maxEstimatedBytes) throw new RangeError('image exceeds the estimated memory budget');
     return maxEstimatedBytes - estimate;
   }
-}
-
-const base83 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~';
-function digits(value, length) {
-  let result = '';
-  for (let i = length - 1; i >= 0; i--) result += base83[Math.floor(value / 83 ** i) % 83];
-  return result;
-}
-
-function srgb(v) {
-  return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
-}
-
-// BlurHash uses cosine coefficients in linear light and Base83 quantization.
-let linear;
-function encodeBlurhash(rgb, nx, ny) {
-  const w = rgb[0], h = rgb[2];
-  linear ??= Float64Array.from({ length: 256 }, (_, byte) => {
-    const v = byte / 255;
-    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  });
-  const pixels = new Float64Array(rgb.length - 4);
-  for (let i = 0; i < pixels.length; i++) pixels[i] = linear[rgb[i + 4]];
-  const cosX = new Float64Array(nx * w);
-  for (let i = 0; i < nx; i++) {
-    for (let x = 0; x < w; x++) cosX[i * w + x] = Math.cos(Math.PI * i * x / w);
-  }
-  const factors = [];
-  let peak = 0;
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const sums = [0, 0, 0];
-    const scale = (i || j ? 2 : 1) / (w * h);
-    for (let y = 0; y < h; y++) {
-      const cy = Math.cos(Math.PI * j * y / h);
-      for (let x = 0; x < w; x++) {
-        const basis = cy * cosX[i * w + x];
-        const p = (y * w + x) * 3;
-        for (let c = 0; c < 3; c++) sums[c] += basis * pixels[p + c];
-      }
-    }
-    const factor = sums.map(v => v * scale);
-    if (i || j) for (const v of factor) peak = Math.max(peak, Math.abs(v));
-    factors.push(factor);
-  }
-  const max = Math.max(0, Math.min(82, Math.floor(peak * 166 - 0.5)));
-  const [r, g, b] = factors.shift().map(srgb);
-  let result = digits(nx - 1 + (ny - 1) * 9, 1) + digits(max, 1) + digits(r * 65536 + g * 256 + b, 4);
-  for (const factor of factors) {
-    let code = 0;
-    for (const value of factor) {
-      const v = value * 166 / (max + 1);
-      code = 19 * code + Math.max(0, Math.min(18, Math.floor(Math.sign(v) * Math.sqrt(Math.abs(v)) * 9 + 9.5)));
-    }
-    result += digits(code, 2);
-  }
-  return result;
 }

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { load } from '@micrograph/core';
 import { createMicrograph } from '@micrograph/core/responsive';
 import { signedUrls } from '@micrograph/core/sign';
+import { png } from '../../../test/png.mjs';
 import { openEngine } from '../engine.mjs';
 import { createImageServer } from '../index.mjs';
 
@@ -70,6 +71,8 @@ test('gives the same bytes as the engine, in the format asked for', async t => {
   const webp = await get('/img/beach.jpg?size=100&dpr=2&format=webp&v=3');
   assert.deepEqual(webp.body, Buffer.from(engine.thumbnail(input, { size: 200, format: 'webp' })));
   assert.match(webp.headers['cache-control'], /immutable/);
+  const part = await get('/img/beach.jpg?crop=0.2,0.1,0.4,0.4&width=1200&height=1200&enlarge=1');
+  assert.deepEqual(part.body, Buffer.from(engine.thumbnail(input, { crop: { left: 0.2, top: 0.1, width: 0.4, height: 0.4 }, width: 1200, height: 1200, enlarge: true })));
   const head = await get('/img/beach.jpg?size=200&format=webp', { method: 'HEAD' });
   assert.deepEqual([head.status, Number(head.headers['content-length']), head.body.length], [200, webp.body.length, 0]);
 });
@@ -77,15 +80,20 @@ test('gives the same bytes as the engine, in the format asked for', async t => {
 // Both in turn, since most systems that run this only have one of them.
 const kinds = { native: openEngine(2), wasm: openEngine(2, 'wasm') };
 
-test('the native engine gives the same bytes as WebAssembly', { skip: kinds.native.kind !== 'native' && 'no native build for this system' }, async () => {
+test('the native engine gives the same bytes as WebAssembly', { skip: kinds.native.kind !== 'native' && 'no native build for this system' }, async t => {
   const fixtures = (await readdir(file('test/fixtures'))).filter(name => /\.(jpg|webp|gif|png)$/.test(name)).map(name => file('test/fixtures/' + name));
   const requests = [];
   for (const path of [...fixtures, glasses, file('worker/public/examples/railway.jpg')]) {
     for (const options of [
       { size: 200, quality: 80, format: 'auto' }, { width: 300, height: 100, fit: 'cover', position: 'smart', quality: 60, format: 'webp' },
       { width: 90, height: 160, dpr: 1.5, fit: 'cover', position: [1, 0.2], quality: 95, format: 'png' }, { width: 1999, height: 2000, fit: 'inside', quality: 80, format: 'jpeg' },
+      { width: 400, height: 400, fit: 'cover', crop: { left: 0.2, top: 0.1, width: 0.4, height: 0.4 }, quality: 80, format: 'auto' },
     ]) requests.push([path, options]);
   }
+  // A square part of a wide image has far more pixels than all of it in the same box.
+  const wide = join(await temporary(t), 'wide.png');
+  await writeFile(wide, png(3000, 60, 2, 8, (x, y) => [x * y * 7 % 256, x * x * y % 251, (x + y * y) * 31 % 256]));
+  requests.push([wide, { size: 1200, crop: { left: 0.4, top: 0, width: 0.02, height: 1 }, enlarge: true, quality: 80, format: 'png' }]);
   const answer = (engine, input, options) => engine.resize(input, options).then(({ format, image }) => [format, Buffer.from(image)], error => error.message);
   await Promise.all(requests.map(async ([path, options]) => {
     const wanted = await answer(kinds.wasm, { path }, options);
@@ -146,6 +154,9 @@ test('with a key, only signed addresses work', async t => {
     src: 'odd/tea & 咖啡.jpg', width: 320, height: 180, position: 'top-left', version: 'one two',
   }).img;
   assert.equal((await get(src)).status, 200);
+  const part = signedUrls({ signingKey })({ src: 'beach.jpg', crop: { left: 0.2, top: 0.1, width: 0.4, height: 0.4 }, width: 400, height: 400, enlarge: true, format: 'webp' });
+  assert.match(part, /&enlarge=true&format=webp&crop=0\.2%2C0\.1%2C0\.4%2C0\.4&s=/);
+  assert.equal((await get(part)).status, 200);
   const shared = '/img/odd/tea%20%26%20%E5%92%96%E5%95%A1.jpg?width=320&height=180&position=top-left&format=webp&v=one+two&s=a5gM3t2z9F61f38BJcrW5NDGTRkJQgHdFR3E7bsGPU4';
   assert.equal((await get(shared)).status, 200);
   for (const bad of [shared.split('&s=')[0], shared + 'x', shared + '&v=x', shared.replace('320', '321'), shared.replace('tea', 'cup'), shared.replaceAll('+', '%20')]) {

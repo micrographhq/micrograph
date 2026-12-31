@@ -25,8 +25,11 @@ priv fn is_address(host: str) -> bool {
     host.starts_with("[") || (try std.sys.Ipv4Addr.parse(host)) is .Ok(_)
 }
 
+priv struct Location { endpoint: str, prefix: str, path_style: bool }
+
 /// Works out a bucket's address by Amazon's rules. An empty `endpoint` means Amazon S3 itself.
-priv fn open_bucket(name: str, zone: str, endpoint: str, prefix: str, path_style: bool) -> Bucket fails { BadBucket } {
+priv fn open_bucket(name: str, zone: str, move location: Location) -> Bucket fails { BadBucket } {
+    let Location { endpoint, prefix, path_style } = move location
     if name.is_empty() || zone.is_empty() { fail BadBucket { message: "set --s3-bucket, and --s3-region or AWS_REGION" } }
     // The name goes into a host name.
     let dotted = false
@@ -124,7 +127,12 @@ priv fn read_object(b: Bucket, name: str) -> Vec<u8> needs { http.Client, std.sy
         request = request.with_header("Authorization", signature) catch { _ => fail Status { code: 502 } }
         // The client sends the host itself.
         for i in 1..headers.len() { request = request.with_header(headers[i].0, headers[i].1) catch { _ => fail Status { code: 502 } } }
-        let (status, body) = download(request) catch { _ => continue }
+        let (status, body) = download(request) catch {
+            err => {
+                if attempt == 0 && err.is_retryable() { continue }
+                fail Status { code: 502 }
+            }
+        }
         if status == 200 {
             if body.is_empty() { fail Status { code: 422 } }
             return body

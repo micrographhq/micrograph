@@ -37,10 +37,11 @@ function nativeEngine(addon, threads) {
   const takeTurn = createTurns(threads);
   return {
     kind: 'native',
-    async resize({ path, bytes }, { size, width = size, height = size, dpr = 1, fit, position = [0.5, 0.5], quality, format }) {
+    async resize({ path, bytes }, { size, width = size, height = size, dpr = 1, fit, position = [0.5, 0.5], crop, enlarge, quality, format }) {
       const [x, y] = position === 'smart' ? [-1, -1] : position;
-      const request = Float64Array.of(Math.round(width * dpr), Math.round(height * dpr), fit === 'cover' ? 1 : 0, x, y, quality, 100,
-        FORMATS.indexOf(format), 0, 0, 1, 1); // -1 for auto
+      const { left, top, width: across, height: down } = crop ?? { left: 0, top: 0, width: 1, height: 1 };
+      const request = Float64Array.of(Math.round(width * dpr), Math.round(height * dpr), (fit === 'cover' ? 1 : 0) + (enlarge ? 2 : 0), x, y, quality, 100,
+        FORMATS.indexOf(format), left, top, across, down); // -1 for auto
       const done = await takeTurn();
       try {
         const result = await addon.resize(path ?? bytes, request, MAX_PIXELS);

@@ -1,1 +1,1 @@
-Workspace { members: ["engine/thumb", "engine/image", "engine/cells"] }
+Workspace { toolchain: "0.0.28", members: ["engine/thumb", "engine/image", "engine/cells", "native/cli"] }

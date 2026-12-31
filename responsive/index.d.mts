@@ -1,4 +1,4 @@
-import type { OutputFormat, Position } from '../index.mjs';
+import type { OutputFormat, Position, ThumbnailOptions } from '../index.mjs';
 
 export type { OutputFormat, Position };
 
@@ -20,6 +20,10 @@ export interface ImageRequest {
   height?: number;
   fit?: 'cover' | 'inside';
   position?: Position;
+  /** A part to cut out first, from 0 to 1 across and down. Components don't ask for one. */
+  crop?: ThumbnailOptions['crop'];
+  /** Lets a small image or part grow to the size asked for. Components don't ask for it. */
+  enlarge?: boolean;
   /** Left out for PNG, which has none. */
   quality?: number;
   /** 'auto' if the service should follow the browser. */

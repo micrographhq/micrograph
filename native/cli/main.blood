@@ -1,0 +1,100 @@
+namespace thumbnailer
+
+@derive(cli.Command)
+priv struct Micrograph {
+    @cli.Command(positional: true, help: "Input image")
+    input: std.path.OsPath,
+    @cli.Command(positional: true, help: "Output .jpg, .jpeg, .webp or .png (optional with --sizes)")
+    output: Option<std.path.OsPath>,
+    @cli.Command(help: "Maximum edge in pixels, 1 to 4096 (default 800)")
+    size: Option<u32>,
+    @cli.Command(help: "Up to eight comma-separated sizes")
+    sizes: Option<str>,
+    @cli.Command(default: "80", help: "Quality from 1 to 100")
+    quality: u32,
+}
+
+priv struct Stop { message: str }
+
+priv fn edges(args: Micrograph) -> Vec<u32> fails { Stop } {
+    let sizes: Vec<u32> = []
+    if args.sizes is .Some(list) {
+        if args.size.is_some() { fail Stop { message: "choose --size or --sizes" } }
+        for part in std.text.splitn(list, ",", 9) {
+            if sizes.len() == 8 { fail Stop { message: "at most eight sizes" } }
+            let n = std.num.parse_u32(part) ?? 0
+            if sizes.contains(n) { fail Stop { message: "duplicate size" } }
+            sizes.push(n)
+        }
+    } else {
+        if !args.output.is_some() { fail Stop { message: "missing output path" } }
+        sizes.push(args.size ?? 800)
+    }
+    for n in sizes { if n == 0 || n > 4096 { fail Stop { message: "invalid size" } } }
+    sizes
+}
+
+priv fn read(path: std.path.OsPath) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_os(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.read_regular_bounded_fd(file, 2147483647)?
+}
+
+priv fn save(path: std.path.OsPath, bytes: [u8]) needs { std.sys.Fs } fails { Stop } {
+    let file = std.sys.Fs.open_os(path, .CreateNew) catch {
+        _ => fail Stop { message: "cannot create output (existing files are preserved)" }
+    }
+    std.sys.Fs.write_all(file, bytes) catch {
+        _ => {
+            std.sys.Fs.close_quiet(move file)
+            fail Stop { message: "cannot write output" }
+        }
+    }
+    std.sys.Fs.close(move file) catch { _ => fail Stop { message: "cannot close output" } }
+}
+
+priv fn run(args: Micrograph) needs { std.sys.Fs } fails { Stop } {
+    let sizes = edges(args)?
+    if args.quality == 0 || args.quality > 100 { fail Stop { message: "invalid quality" } }
+    let path = if args.output is .Some(p) { p.view_of() } else { args.input.view_of() }
+    let dot = std.bytes.rfind_byte(path, 46u8) ?? path.len()
+    let prefix = if std.bytes.rfind_byte(path[dot..path.len()], 47u8).is_some() { path.len() } else { dot }
+    let ext: [u8] = if args.output.is_some() { path[prefix..path.len()] } else { b".jpg" }
+    let format: image.jpeg.Format = if ext.eq(b".png") { .Png } else if ext.eq(b".webp") { .Webp }
+        else if ext.eq(b".jpg") || ext.eq(b".jpeg") { .Jpeg }
+        else { fail Stop { message: "output must end in .jpg, .jpeg, .webp or .png" } }
+    let requests: Vec<thumb.Request> = []
+    for size in sizes {
+        requests.push(thumb.Request {
+            width: size, height: size, cover: false, enlarge: false, smart: false,
+            x: 0.5, y: 0.5, quality: args.quality, margin: 100,
+            format: .Some(format), area: image.jpeg.WHOLE,
+        })
+    }
+    let bytes = read(args.input) catch { _ => fail Stop { message: "cannot read input" } }
+    let made = thumb.make(bytes, move requests) catch { _ => fail Stop { message: "resize failed" } }
+    let .Some(files) = move made else { fail Stop { message: "resize failed" } }
+    for i in 0..sizes.len() {
+        if args.sizes.is_some() {
+            let name = path[0..prefix].to_vec()
+            name.push_bytes("-${sizes[i]}")
+            name.push_bytes(ext)
+            save(std.path.OsPath.from_bytes(name), files[i])?
+        } else { save(std.path.OsPath.from_bytes(path), files[i])? }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(cli.parse_bytes<Micrograph>(std.os.args_bytes())?)?
+            0
+        } catch {
+            Stop { message } => {
+                std.sys.Stdio.eprintln("micrograph: $message")
+                1
+            },
+            usage => if cli.report(usage) == 0 { 0 } else { 1 },
+        }
+    }
+}
