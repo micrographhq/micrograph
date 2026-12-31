@@ -115,7 +115,7 @@ export async function createImageServer({
     if (!validImageName(name)) throw new Refusal(404, 'No such image');
     const query = new URLSearchParams(rest.join('?'));
     const options = readOptions(query, { widths, auto: true });
-    if (!options) throw new Refusal(400, 'Bad size, dpr, quality, format, fit or position');
+    if (!options) throw new Refusal(400, 'Bad size, dpr, quality, format, fit, position, crop or enlarge');
     return { name, options, version: query.get('v') };
   }
 
