@@ -1,0 +1,79 @@
+namespace moderation
+
+/// Values this large or larger take a second kind of code.
+priv const UNARY: u64 = 14
+const CONTEXT: u64 = 34
+
+/// Two running guesses at each yes or no, a quick and a slow one.
+struct Odds { quick: Vec<u32>, slow: Vec<u32> }
+
+/// Reads the packed model: a range coder, whose odds adapt as it goes.
+struct Reader { bytes: [u8], at: u64, range: u32, code: u32 }
+
+fn Reader.new(bytes: [u8]) -> Reader {
+    let r = Reader { bytes, at: 0, range: 0xffff_ffff, code: 0 }
+    for _ in 0..4u64 { r.code = (r.code << 8) | next(mut r) }
+    r
+}
+
+@inline(always)
+priv fn next(mut r: Reader) -> u32 {
+    // A cut file reads as zeros, and `Model.read` notices.
+    let b = if r.at < r.bytes.len() { r.bytes[r.at].to_u32() } else { 0 }
+    r.at += 1
+    b
+}
+
+@inline(always)
+priv fn refill(mut r: Reader) {
+    while r.range < 0x100_0000 {
+        r.range = r.range << 8
+        r.code = (r.code << 8) | next(mut r)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn bit(mut r: Reader, mut odds: Odds, i: u64) -> bool {
+    let quick = odds.quick[i]
+    let slow = odds.slow[i]
+    let part = (r.range >> 12) * std.num.clamp<u32>((quick + slow) >> 5, 1, 4095)
+    let set = r.code >= part
+    if set {
+        r.code -= part
+        r.range -= part
+        odds.quick[i] = quick - (quick >> 5)
+        odds.slow[i] = slow - (slow >> 8)
+    } else {
+        r.range = part
+        odds.quick[i] = quick + ((65535 - quick) >> 5)
+        odds.slow[i] = slow + ((65535 - slow) >> 8)
+    }
+    refill(mut r)
+    set
+}
+
+/// A yes or no that is as often one as the other.
+@inline(always)
+@overflow(wrap)
+priv fn even(mut r: Reader) -> bool {
+    r.range = r.range >> 1
+    let set = r.code >= r.range
+    if set { r.code -= r.range }
+    refill(mut r)
+    set
+}
+
+fn number(mut r: Reader, mut odds: Odds, kind: u64) -> i32 {
+    let base = kind * CONTEXT
+    let size: u64 = 0
+    while size < UNARY && bit(mut r, mut odds, base + size) { size += 1 }
+    if size == UNARY {
+        let bits: u64 = 0
+        while bits < 19 && bit(mut r, mut odds, base + UNARY + bits) { bits += 1 }
+        let rest: u64 = 1
+        for _ in 0..bits { rest = rest * 2 + (if even(mut r) { 1 } else { 0 }) }
+        size += rest - 1
+    }
+    if size == 0 { 0 } else if even(mut r) { -size.to_i32() } else { size.to_i32() }
+}

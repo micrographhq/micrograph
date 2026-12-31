@@ -1,0 +1,26 @@
+namespace moderation
+
+/// Where output pixel `i` of `SIDE` lies among `from`: the pixels around it, and how far it is towards the second.
+priv fn between(i: u64, from: u64) -> (u64, u64, f32) {
+    let at = i * (from - 1)
+    let first = at / (SIDE - 1)
+    (first, std.num.min<u64>(first + 1, from - 1), (at % (SIDE - 1)).to_f32() / (SIDE - 1).to_f32())
+}
+
+/// Resizes and normalizes directly into one row of patches, in projection order.
+fn patch_row(rgb: [u8], width: u64, height: u64, row: u64, mut out: [f32]) {
+    for y in row * PATCH..(row + 1) * PATCH {
+        let (above, below, down) = between(y, height)
+        for x in 0..SIDE {
+            let (left, right, across) = between(x, width)
+            for c in 0..3u64 {
+                let a = rgb[(above * width + left) * 3 + c].to_f32()
+                let b = rgb[(below * width + left) * 3 + c].to_f32()
+                let top = a + (rgb[(above * width + right) * 3 + c].to_f32() - a) * across
+                let bottom = b + (rgb[(below * width + right) * 3 + c].to_f32() - b) * across
+                let pixel = (x / PATCH * PATCH + y % PATCH) * PATCH + x % PATCH
+                out[pixel * 3 + c] = (top + (bottom - top) * down) / 127.5 - 1.0
+            }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+namespace moderation
+
+/// Unpacks a model file and sets `handle[0]` for it. Returns 0, or -2 for a damaged file.
+@export("moderation_open")
+pub fn c_open(bytes: [u8], mut handle: [u64]) -> i32 {
+    let .Some(m) = Model.read(bytes) else { return -2 }
+    handle[0] = std.hot.box_new(move m)
+    0
+}
+
+/// Two little-endian dimensions followed by RGB on white, from core.
+@export("moderation_rgb")
+pub fn c_check(handle: u64, data: [u8], merges: u32, mut out: [f32]) -> i32 {
+    if data.len() < 4 || merges > 44 { return -2 }
+    let w = data[0].to_u64() + 256 * data[1].to_u64()
+    let h = data[2].to_u64() + 256 * data[3].to_u64()
+    if w == 0 || h == 0 || w > 448 || h > 448 || data.len() != 4 + 3 * w * h { return -2 }
+    let m = std.hot.box_take<Model>(handle)
+    out[0] = score(m, data[4..data.len()], w, h, merges.to_u64())
+    std.hot.box_put(handle, move m)
+    0
+}
