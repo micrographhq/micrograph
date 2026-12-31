@@ -4,6 +4,10 @@ import type { S3Options } from '@micrograph/core/internal/s3';
 export type { S3Options } from '@micrograph/core/internal/s3';
 
 export type ImageServerOptions = {
+  /** Require an expiring signature. Responses to browsers are private and uncacheable. */
+  private?: boolean;
+  /** Upper bound on the signed lifetime in seconds or e.g. '48h'. Requires expiry. */
+  maxUrlLifetime?: number | string;
   /** Where image addresses start. Default '/img'. */
   path?: string;
   /**

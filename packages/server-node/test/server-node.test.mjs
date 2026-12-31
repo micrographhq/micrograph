@@ -413,6 +413,22 @@ test('the command serves a folder and stops when asked', { skip: process.platfor
   }
 });
 
+test('private URLs require signed, bounded lifetimes even for HEAD and disk hits', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { get } = await serve(t, { signingKey, private: true, maxUrlLifetime: '48h', cache: await temporary(t) });
+  const sign = expiresIn => signedUrls({ signingKey, expiresIn })({ src: 'beach.jpg', width: 64, version: 'v1' });
+  const url = sign('24h');
+  assert.equal((await get(sign())).status, 403);
+  assert.equal((await get(sign('49h'))).status, 403);
+  const response = await get(url);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['cache-control'], 'private, no-store');
+  now += 86400000;
+  assert.equal((await get(url, { method: 'HEAD' })).status, 403);
+  assert.equal((await get(sign('48h'))).status, 200);
+});
+
 test('an image server closes automatically with await using', async t => {
   const root = await temporary(t);
   await copyFile(glasses, join(root, 'beach.jpg'));

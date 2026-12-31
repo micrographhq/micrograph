@@ -17,7 +17,7 @@
       "default": "./index.mjs"
     }
   },
-  "files": ["body.mjs", "images.mjs", "index.mjs", "index.d.mts", "resizer.mjs", "storage.mjs"],
+  "files": ["body.mjs", "images.mjs", "management.mjs", "index.mjs", "index.d.mts", "resizer.mjs", "storage.mjs"],
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1199.0",
     "@micrograph/core": "^0.7.2",

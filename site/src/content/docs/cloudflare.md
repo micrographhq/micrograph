@@ -134,6 +134,10 @@ export default resizer({
 | --- | --- |
 | widths | The only sizes to make. Others are rounded up to the next one, and the height of a crop follows |
 | signingKeyBinding | Name of the Worker secret that holds the key. Only addresses signed with that key work |
+| `private` | Require expiring signatures and prevent browser caching. See [private photos](#private-photos-and-expiry) |
+| `maxUrlLifetime` | Longest accepted signed lifetime, for example `48h` |
+| `management` | Dedicated R2 binding for purge and revocation state |
+| `persist` | Store signed, versioned results in the management bucket |
 | bucket | Name of the R2 binding. Default `IMAGES` |
 | s3.bucket | Name of the S3-compatible bucket, in place of `bucket` |
 | s3.region | The bucket's region, `auto` for R2. Default `AWS_REGION` |
@@ -198,7 +202,7 @@ Open its address in a browser. The response says what is wrong:
 | Status | Cause |
 | --- | --- |
 | 400 | An option in the address is not valid, or two don't go together |
-| 403 | The address is not signed, or was changed after signing |
+| 403 | The signature is missing or invalid, the lifetime is invalid, or the link expired or was revoked |
 | 404 | No image has that name in the bucket. Names are case-sensitive |
 | 405 | The request was not a GET or HEAD |
 | 413 | The image is over 25 MiB |
@@ -206,3 +210,67 @@ Open its address in a browser. The response says what is wrong:
 | 429 | The visitor reached your rate limit |
 | 500 | The storage or signing key is not set up. The message says which |
 | 502 | The storage refused or did not answer |
+| 503 | The Worker could not read management state. Check the R2 binding before retrying |
+
+## Private photos and expiry
+
+Generate addresses on your application server after checking the visitor's access.
+
+```js
+import { signedUrls } from '@micrograph/core/sign';
+
+const image = signedUrls({
+  endpoint: 'https://images.example.com/img',
+  signingKey: process.env.SIGNING_KEY,
+  expiresIn: '24h',
+});
+const url = image({ src: 'family/photo.jpg', width: 400, version: '2' });
+```
+
+Give the Worker the same secret. Use a dedicated, private R2 bucket for management data, separate from the read-only original store. For example, create the state bucket with `npx wrangler r2 bucket create my-image-state` and configure both bindings in `wrangler.jsonc`.
+
+```jsonc
+{
+  "r2_buckets": [
+    { "binding": "IMAGES", "bucket_name": "my-images" },
+    { "binding": "IMAGE_STATE", "bucket_name": "my-image-state" }
+  ]
+}
+```
+
+For S3 or Backblaze originals, keep your existing `s3` configuration in place of `bucket` and bind only `IMAGE_STATE` in R2. Deploy the Worker with expiry support before issuing timed links. Use a separate signing key for each service.
+
+```js
+import { resizer } from '@micrograph/cloudflare';
+
+const images = resizer({
+  bucket: 'IMAGES',
+  signingKeyBinding: 'SIGNING_KEY',
+  private: true,
+  maxUrlLifetime: '48h',
+  management: 'IMAGE_STATE',
+  persist: true,
+});
+export default images;
+```
+
+- `expiresIn` and `maxUrlLifetime` accept positive whole seconds or durations such as `30m`, `24h` and `2d`. Keep clocks in sync. Either `private: true` or a lifetime limit requires an expiring signature.
+- The signature covers the issue and expiry times. The public handler checks them before cache lookup and returns `403` at expiry. Timed responses use `Cache-Control: private, no-store`. The internal cache can still share identical variants. Keep the cached entrypoint internal and disable external caching in front of the public handler.
+- For expiry alone, omit `management` and `persist`. With management, each request reads R2 state before cache lookup. State read failures return `503`. Never expire or delete state markers. Use one management bucket per source and deployment.
+- `persist: true` saves only explicitly versioned results in R2. Change the version when replacing a source or changing the rendering pipeline. Unversioned results use the normal cache. Persistence requires signed URLs and caching so that visitors cannot create arbitrary permanent files.
+
+### Purge and revoke
+
+Call these methods from trusted application code with the Worker bindings. They have no public HTTP route. Pass the decoded storage key without the image path or query string.
+
+```js
+await images.purge('family/photo.jpg', env);
+await images.revoke('family/photo.jpg', env);
+await images.purge('family/photo.jpg', env, { revoke: true });
+```
+
+**Purge** changes the cache generation for every size, format and version, including cached originals. Old edge entries become unreachable and expire normally. It deletes earlier persistent derivatives from the management bucket. Retry a failed purge to finish cleanup. A valid link can regenerate the result if the original still exists.
+
+**Revoke** blocks earlier signatures, including legacy links without an issue time and links issued during the revocation second. Issue fresh timed links from the next second. Revocation alone keeps derivatives available to new links.
+
+For deletion, your application removes the original from its own storage and calls the combined operation. Micrograph never writes to or deletes from the source. Requests already in progress may finish. Previously downloaded files and public browser caches cannot be recalled. When switching an existing public deployment to private delivery, retire old public routes and clear upstream caches.

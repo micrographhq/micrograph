@@ -10,4 +10,6 @@ export function signedUrls(options: {
   endpoint?: string;
   /** The same value as the server's. */
   signingKey: string;
+  /** Positive seconds or a duration such as '24h'. Omit for legacy links. */
+  expiresIn?: number | string;
 }): ImageProvider;

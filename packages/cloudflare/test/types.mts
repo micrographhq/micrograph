@@ -12,3 +12,8 @@ resizer({ s3: { bucket: 'images', region: 'auto', endpoint: 'https://storage.exa
 resizer({ bucket: 'IMAGES', s3: { bucket: 'images' } });
 // @ts-expect-error S3 requires a bucket name
 resizer({ s3: { region: 'auto' } });
+
+const managed = resizer({ private: true, signingKeyBinding: 'KEY', management: 'STATE', persist: true, maxUrlLifetime: '48h' });
+await managed.purge('photo.jpg', {}, { revoke: true });
+await managed.revoke('photo.jpg', {});
+signedUrls({ signingKey: 'example', expiresIn: '24h' });

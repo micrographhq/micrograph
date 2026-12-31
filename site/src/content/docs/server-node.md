@@ -162,6 +162,8 @@ The native engine needs glibc 2.34 or later, as in Debian 12, Ubuntu 22.04 and A
 | s3.pathStyle | `--s3-path-style` | Puts the bucket's name in the path |
 | s3.credentials | | `{ accessKeyId, secretAccessKey }`. Default the AWS settings of the machine |
 | signingKey | `SIGNING_KEY` | At least 32 bytes. Only addresses signed with it work |
+| private | API only | Require [expiring private links](#expiring-private-links) |
+| maxUrlLifetime | API only | Longest accepted signed lifetime, for example `48h` |
 | public | `--public` | Lets unsigned addresses work, in place of `signingKey` |
 | cache | `--cache` | A folder for results. Off by default |
 | maxCacheBytes | `--cache-size` | How much to keep there. The command takes MB. Default 1 GiB |
@@ -179,9 +181,26 @@ The command also takes `--host`, `--port`, `--tls-cert` and `--tls-key`. It list
 | Status | Cause |
 | --- | --- |
 | 400 | An option in the address is not valid, or two don't go together |
-| 403 | The address is not signed, or was changed after signing |
+| 403 | The signature is missing or invalid, the lifetime is invalid, or the link expired |
 | 404 | No image has that name. Names are case-sensitive in a bucket |
 | 413 | The image is over 25 MiB or 100 megapixels |
 | 422 | The file is damaged, or not a JPEG, WebP, PNG or GIF |
 | 502 | The storage refused or didn't answer. The server's log says why |
 | 503 | The server was busy for 10 seconds. Give it more CPUs, or put a CDN in front |
+
+## Expiring private links
+
+```js
+import { createImageServer } from '@micrograph/server-node';
+import { signedUrls } from '@micrograph/core/sign';
+
+const signingKey = process.env.SIGNING_KEY;
+const images = await createImageServer({
+  root: 'images', signingKey, private: true, maxUrlLifetime: '48h',
+});
+const image = signedUrls({ signingKey, expiresIn: '24h' });
+const url = image({ src: 'family/photo.jpg', width: 400 });
+```
+
+Sign only on a trusted server. Durations take positive whole seconds or a suffix of `s`, `m`, `h` or `d`.
+Either private mode or a maximum lifetime requires timed links. The server checks the signed issue and expiry times before disk cache access, including HEAD requests. Timed responses use `private, no-store`. Keep clocks in sync and disable any upstream cache that overrides these headers. Older servers may ignore expiry, so upgrade the serving endpoint before issuing timed links. Use separate keys for other services.

@@ -43,3 +43,20 @@ createServer(images.handler).listen(8080);
 
 `npx micrograph-server --help` lists the settings, and the [docs](https://micrograph.dev/docs/server-node/) explain R2, caching and
 putting it online.
+
+## Expiring private links
+
+```js
+import { createImageServer } from '@micrograph/server-node';
+import { signedUrls } from '@micrograph/core/sign';
+
+const signingKey = process.env.SIGNING_KEY;
+const images = await createImageServer({
+  root: 'images', signingKey, private: true, maxUrlLifetime: '48h',
+});
+const image = signedUrls({ signingKey, expiresIn: '24h' });
+const url = image({ src: 'family/photo.jpg', width: 400 });
+```
+
+Sign only on a trusted server. Durations take positive whole seconds or a suffix of `s`, `m`, `h` or `d`.
+Either private mode or a maximum lifetime requires timed links. The server checks the signed issue and expiry times before disk cache access, including HEAD requests. Timed responses use `private, no-store`. Keep clocks in sync and disable any upstream cache that overrides these headers. Older servers may ignore expiry, so upgrade the serving endpoint before issuing timed links. Use separate keys for other services.

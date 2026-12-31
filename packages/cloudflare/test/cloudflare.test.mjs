@@ -33,7 +33,7 @@ function deploy(options, bindings) {
   }, options, options?.s3 === undefined ? undefined : s3Storage(options.s3));
   const env = { IMAGES: { get: async name => files[name] && { size: files[name].length, body: new Blob([files[name]]).stream() } }, ...bindings };
   const get = (address, headers) => worker.fetch(new Request(new URL(address, 'https://images.example.com'), { headers }), env, { waitUntil() {} });
-  return { get, resizes, cached };
+  return { get, resizes, cached, worker, env };
 }
 const chrome = { accept: 'image/avif,image/webp,image/apng,*/*;q=0.8' };
 const info = async response => engine.inspect(new Uint8Array(await response.arrayBuffer()));
@@ -351,4 +351,148 @@ test('maxAge 0 bypasses the caches including versioned addresses', async () => {
   for (let i = 0; i < 2; i++) assert.equal((await get('/img/cover.jpg?width=80&v=1')).headers.get('cache-control'), 'no-store');
   assert.equal(resizes.length, 2);
   assert.equal(cached.size, 0);
+});
+
+function managementBucket() {
+  const data = new Map();
+  let revision = 0;
+  return {
+    data,
+    async get(key) {
+      const item = data.get(key);
+      return item && { ...item, json: async () => JSON.parse(item.body) };
+    },
+    async put(key, body, { onlyIf, customMetadata }) {
+      if (onlyIf?.etagDoesNotMatch === '*' && data.has(key)) return null;
+      if (onlyIf?.etagMatches && onlyIf.etagMatches !== data.get(key)?.etag) return null;
+      const item = { body, customMetadata, etag: String(++revision) };
+      data.set(key, item);
+      return item;
+    },
+    async list({ prefix, cursor }) {
+      const keys = [...data.keys()].sort().filter(k => k.startsWith(prefix) && (!cursor || k > cursor));
+      return { objects: keys.slice(0, 1).map(key => ({ key })), truncated: keys.length > 1, cursor: keys[0] };
+    },
+    async delete(keys) { for (const key of [keys].flat()) data.delete(key); },
+  };
+}
+
+const privateOptions = { private: true, maxUrlLifetime: '48h', signingKeyBinding: 'KEY' };
+const link = (expiresIn, version = 'a', width = 64) =>
+  signedUrls({ signingKey: 'secret', expiresIn })({ src: 'cover.jpg', width, version });
+
+test('private links expire before cache hits and cannot have their lifetime extended', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { get, resizes } = deploy(privateOptions, { KEY: 'secret' });
+  const url = link('24h');
+  for (const bad of [link(), link('49h'), url.replace('exp=', 'exp=1')]) assert.equal((await get(bad)).status, 403);
+  assert.equal((await get(url)).headers.get('cache-control'), 'private, no-store');
+  now += 86400000;
+  assert.equal((await get(url)).status, 403);
+  assert.equal((await get(link('24h'))).headers.get('x-result-cache'), 'HIT');
+  assert.equal(resizes.length, 1);
+  assert.throws(() => deploy({ private: true }), /signingKeyBinding/);
+  for (const value of [0, -1, '24', '1.2h', NaN]) assert.throws(() => link(value), RangeError);
+});
+
+test('purge invalidates every version and original, revocation survives cache hits and subsequent purges', async t => {
+  let now = Date.now(), reads = 0;
+  t.mock.method(Date, 'now', () => now);
+  const store = managementBucket();
+  const { get, worker, env, cached, resizes } = deploy({ ...privateOptions, management: 'STATE', persist: true },
+    { KEY: 'secret', STATE: store });
+  const original = env.IMAGES.get;
+  env.IMAGES.get = name => { reads++; return original(name); };
+  const urls = [link('1h'), link('1h', 'b'), link('1h', 'b', 128)];
+  for (const url of urls) assert.equal((await get(url)).status, 200);
+  assert.equal(reads, 2);
+  cached.clear();
+  assert.equal((await info(await get(urls[0]))).width, 64);
+  assert.equal(resizes.length, 3);
+  await worker.purge('cover.jpg', env);
+  assert.equal(store.data.size, 1); // marker only
+  for (const url of urls) assert.equal((await get(url)).status, 200);
+  assert.equal(reads, 4);
+  assert.equal(resizes.length, 6);
+  await Promise.all([worker.revoke('cover.jpg', env), worker.purge('cover.jpg', env)]);
+  for (const url of urls) assert.equal((await get(url)).status, 403);
+  now += 1000;
+  const fresh = link('1h');
+  assert.equal((await get(fresh)).status, 200);
+  await worker.revoke('cover.jpg', env);
+  assert.equal((await get(fresh)).status, 403);
+  now += 1000;
+  assert.equal((await get(link('1h'))).headers.get('x-result-cache'), 'HIT');
+  await worker.purge('cover.jpg', env, { revoke: true });
+  assert.equal((await get(link('1h'))).status, 403);
+  delete env.STATE;
+  assert.equal((await get(link('1h'))).status, 503);
+});
+
+test('a resize racing a purge cannot restore an old derivative', async () => {
+  const store = managementBucket();
+  const { worker, env, get, resizes } = deploy({ ...privateOptions, management: 'STATE', persist: true },
+    { KEY: 'secret', STATE: store });
+  const put = store.put.bind(store);
+  let paused = false;
+  store.put = async (key, ...args) => {
+    if (!paused && key.includes('/files/')) {
+      paused = true;
+      await worker.purge('cover.jpg', env);
+    }
+    return put(key, ...args);
+  };
+  assert.equal((await get(link('1h'))).status, 200);
+  assert.equal(store.data.size, 1);
+  assert.equal((await get(link('1h'))).status, 200);
+  assert.equal(resizes.length, 2);
+});
+
+test('shared cache hits require live links and purging rotates the original and result keys', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { worker, env } = deploy({ ...privateOptions, management: 'STATE', entrypoint: 'Images' },
+    { KEY: 'secret', STATE: managementBucket() });
+  const cache = new Map();
+  let calls = 0;
+  const ctx = { exports: { Images: { async fetch(request, { cf: { cacheKey } }) {
+    calls++;
+    if (!cache.has(cacheKey)) cache.set(cacheKey, await worker.cached.fetch(request, env, ctx));
+    return cache.get(cacheKey).clone();
+  } } } };
+  const get = url => worker.fetch(new Request(new URL(url, 'https://example.org')), env, ctx);
+  const first = link('1m');
+  assert.equal((await get(first)).headers.get('cache-control'), 'private, no-store');
+  assert.equal(cache.size, 2);
+  now += 60000;
+  assert.equal((await get(first)).status, 403);
+  assert.equal(calls, 2);
+  const fresh = link('1m');
+  assert.equal((await get(fresh)).status, 200);
+  assert.equal(cache.size, 2);
+  await worker.purge('cover.jpg', env);
+  assert.equal((await get(fresh)).status, 200);
+  assert.equal(cache.size, 4);
+  await worker.revoke('cover.jpg', env);
+  assert.equal((await get(fresh)).status, 403);
+  assert.equal(calls, 5);
+});
+
+test('a removed original stays missing after purge and other photos are untouched', async () => {
+  const store = managementBucket();
+  const options = { ...privateOptions, management: 'STATE', persist: true };
+  assert.throws(() => deploy({ management: 'IMAGES' }), /separate/);
+  assert.throws(() => deploy({ persist: true, management: 'STATE' }), /signed/);
+  const { get, env, worker, cached } = deploy(options, { KEY: 'secret', STATE: store });
+  const other = signedUrls({ signingKey: 'secret', expiresIn: '1h' })({ src: 'clear.webp', width: 80, version: 1 });
+  const url = link('1h');
+  assert.equal((await get(url)).status, 200);
+  assert.equal((await get(other)).status, 200);
+  env.IMAGES = { async get() { return null; } };
+  await worker.purge('cover.jpg', env);
+  assert.equal((await get(url)).status, 404);
+  cached.clear();
+  assert.equal((await get(other)).status, 200);
+  await assert.rejects(worker.purge('cover.jpg', { ...env, STATE: env.IMAGES }), /dedicated/);
 });

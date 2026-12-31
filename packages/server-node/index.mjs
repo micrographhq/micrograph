@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { acceptsWebp, checkWidths, readOptions, validImageName, variantKey } from '@micrograph/core/internal/address';
+import { lifetime, linkAllowed, acceptsWebp, checkWidths, readOptions, validImageName, variantKey } from '@micrograph/core/internal/address';
 import { openCache } from './cache.mjs';
 import { openEngine, TOO_LARGE } from './engine.mjs';
 import { bucket, folder } from './storage.mjs';
@@ -24,11 +24,13 @@ class Refusal extends Error {
 
 /** Resizes images from a folder or a bucket by address: `createServer((await createImageServer({ root: 'images', public: true })).handler)`. */
 export async function createImageServer({
-  root, s3, signingKey, public: isPublic = false, path = '/img', widths, maxAge = 24 * 60 * 60,
+  root, s3, signingKey, private: restricted = false, maxUrlLifetime, public: isPublic = false, path = '/img', widths, maxAge = 24 * 60 * 60,
   cache: cachePath, maxCacheBytes = 2 ** 30, threads = availableParallelism(), engine: engineName = 'auto', onError = console.error,
 } = {}) {
   if (!root === !s3) throw new TypeError('createImageServer needs either root or s3');
   // Said aloud, so that a missing key can't open the server to everyone.
+  const maximum = maxUrlLifetime === undefined ? undefined : lifetime(maxUrlLifetime);
+  if ((restricted || maximum) && !signingKey) throw new TypeError('Private links require signingKey');
   if (!signingKey === !isPublic) throw new TypeError('createImageServer needs either a signingKey, or public: true to serve anyone');
   if (signingKey && Buffer.byteLength(signingKey) < 32) throw new RangeError('signingKey must be at least 32 bytes');
   if (!Number.isSafeInteger(maxAge) || maxAge < 0) throw new RangeError('maxAge must be a whole number of seconds from 0');
@@ -65,7 +67,7 @@ export async function createImageServer({
     if (next && !url.startsWith(base)) return next();
     response.setHeader('x-content-type-options', 'nosniff');
     try {
-      const { name, options, version } = read(request, url);
+      const { name, options, version, timed } = read(request, url);
       if (options.format === 'auto') {
         response.setHeader('vary', 'Accept');
         if (acceptsWebp(request.headers.accept)) options.format = 'webp';
@@ -83,7 +85,7 @@ export async function createImageServer({
           'content-type': 'image/' + (kept?.format ?? format),
           'content-length': kept?.size ?? image.length,
           // A new version has a new address, so this one never changes.
-          'cache-control': !maxAge ? 'no-store' : version ? `public, max-age=${YEAR}, immutable` : `public, max-age=${maxAge}`,
+          'cache-control': timed ? 'private, no-store' : !maxAge ? 'no-store' : version ? `public, max-age=${YEAR}, immutable` : `public, max-age=${maxAge}`,
           'access-control-allow-origin': '*', // lets other sites draw it on a canvas
         });
         if (image) return void response.end(image); // Node leaves the body out for a HEAD
@@ -116,9 +118,10 @@ export async function createImageServer({
     }
     if (!validImageName(name)) throw new Refusal(404, 'No such image');
     const query = new URLSearchParams(rest.join('?'));
+    if (signingKey && !linkAllowed(query, restricted, maximum)) throw new Refusal(403, 'Invalid link lifetime');
     const options = readOptions(query, { widths, auto: true });
     if (!options) throw new Refusal(400, 'Bad size, dpr, quality, format, fit, position, crop or enlarge');
-    return { name, options, version: query.get('v') };
+    return { name, options, version: query.get('v'), timed: signingKey && query.has('exp') };
   }
 
   // From what the options mean, so that extra parameters or another order can't force a new resize.
