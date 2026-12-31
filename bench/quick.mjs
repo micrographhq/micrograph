@@ -10,11 +10,12 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SIZES = [512, 2048], ROUNDS = 3, SLOWER = 1.05, HUNGRIER = 1.15;
-const { source, photos } = JSON.parse(readFileSync('bench/photo-corpus.json'));
+const { source, tree, photos } = JSON.parse(readFileSync('bench/photo-corpus.json'));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const run = (command, args, options) => execFileSync(command, args, { stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 28, ...options });
 
 if (process.argv[2] === '--child') await child(...process.argv.slice(3));
+else if (process.argv[2] === '--download') await download();
 else await compare(process.argv[2] ?? 'origin/main');
 
 /** Resizes every image once with the build in `folder`. */
@@ -34,16 +35,17 @@ async function child(folder, build, edge) {
     const engine = await load(readFileSync(at('micrograph.wasm')));
     resize = bytes => engine.thumbnail(bytes, { size });
   }
-  const times = [], hashes = [];
+  const times = [], hashes = [], lengths = [];
   resize(images[0]); // compiling is not timed
   for (const bytes of images) {
     const start = performance.now();
     const output = resize(bytes);
     times.push(performance.now() - start);
+    lengths.push(output.byteLength);
     hashes.push(digest(output));
     output.buffer.transfer(0); // so that uncollected results don't blur the engine's own memory
   }
-  console.log(JSON.stringify({ times, hashes, memory: peak() - before }));
+  console.log(JSON.stringify({ times, hashes, lengths, memory: peak() - before }));
   process.exit(0);
 }
 
@@ -113,7 +115,7 @@ async function download() {
   if (missing.length) console.log(`Downloading ${missing.length} images from ${source}`);
   await Promise.all(Array.from({ length: 6 }, async () => {
     for (let photo; (photo = missing.pop());) {
-      const response = await fetch(source.replace('github.com', 'raw.githubusercontent.com') + '/HEAD/' + encodeURI(photo.source));
+      const response = await fetch(source.replace('github.com', 'raw.githubusercontent.com') + '/' + tree + '/' + encodeURI(photo.source));
       if (!response.ok) throw new Error(`${response.status} for ${photo.source}`);
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (digest(bytes) !== photo.sha256) throw new Error(`${photo.source} is not the image the benchmark used`);

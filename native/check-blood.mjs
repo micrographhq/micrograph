@@ -20,6 +20,8 @@ if (process.argv.includes('--version')) {
 
 // The historical benchmark archive contains only native/, engine/ and the root pin.
 if (!process.argv.includes('--compiler-only')) {
+  const { checkRelease } = await import('../scripts/release-policy.mjs');
+  checkRelease(JSON.parse(read('package.json')).version, version);
   const workspaces = new Set(['packages/moderation/engine/workspace.blood', 'server-blood/workspace.blood']);
   if (process.argv.includes('--tracked')) {
     const paths = execFileSync('git', ['ls-files', '-z', '*/workspace.blood'], { encoding: 'utf8' });

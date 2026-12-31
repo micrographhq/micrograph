@@ -12,6 +12,8 @@ test('version checks reject drift without needing a compiler', async t => {
     mkdirSync(join(root, dir), { recursive: true });
   }
   const script = 'native/check-blood.mjs';
+  mkdirSync(join(root, 'scripts'));
+  for (const file of ['scripts/release-policy.mjs', 'package.json']) copyFileSync(file, join(root, file));
   const lock = 'server-blood/package.lock';
   const pins = ['server-blood/workspace.blood', 'packages/moderation/engine/workspace.blood'];
   for (const path of [script, 'workspace.blood', lock, ...pins]) copyFileSync(path, join(root, path));
@@ -27,5 +29,15 @@ test('version checks reject drift without needing a compiler', async t => {
     writeFileSync(join(root, path), original.replace(pattern, replacement));
     await assert.rejects(import(check.href + '?' + ++run), error);
     copyFileSync(path, join(root, path));
+  }
+});
+
+test('Micrograph stays pre-1.0 until the pinned Blood release is confirmed stable', async () => {
+  const { checkRelease } = await import('../scripts/release-policy.mjs');
+  checkRelease('0.10.0', '0.0.28');
+  const approved = new Set(['1.2.3']);
+  for (const version of ['1.0.0-rc.1', '1.0.0', '1.1.0']) {
+    assert.throws(() => checkRelease(version, '1.2.4', approved), /stable Blood/);
+    checkRelease(version, '1.2.3', approved);
   }
 });

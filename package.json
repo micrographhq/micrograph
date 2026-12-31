@@ -79,6 +79,7 @@
     "check": "node bench/check.mjs",
     "variants": "node bench/var.mjs",
     "stages": "node native/check-blood.mjs --compiler && blood build thumb --emit cdylib --target wasm32-unknown-unknown --opt s --lto full --symbols -o out/stages.wasm && node bench/stages.mjs",
+    "baseline": "node bench/baseline.mjs && node bench/dashboard.mjs",
     "quick": "node bench/quick.mjs",
     "regress": "node bench/regress.mjs",
     "quality": "node bench/quality.mjs",

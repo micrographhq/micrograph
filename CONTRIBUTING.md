@@ -1,5 +1,7 @@
 # Working on Micrograph
 
+See the [0.x readiness plan and benchmark results](bench/readiness.md) for the stable Blood prerequisite and HEIC experiments.
+
 ## Keeping Blood in sync
 
 The root [workspace.blood](workspace.blood) selects the compiler. With Node and Blood installed, run
