@@ -1,0 +1,292 @@
+namespace avif
+
+// Turning waves into whole levels, and what they cost to code.
+
+/// The order that levels of one block shape are coded in, highest first.
+struct Scan {
+    /// Where each is kept, column by column.
+    at: Vec<u16>,
+    /// The same in the padded map of levels nearby.
+    near: Vec<u16>,
+    /// The first context of the low and high parts of a level.
+    low: Vec<u8>,
+    high: Vec<u8>,
+}
+
+const PAD: u64 = 36
+
+priv const LOW: [u8; 75] = [
+    0, 1, 6, 6, 21, 1, 6, 6, 21, 21, 6, 6, 21, 21, 21, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21,
+    0, 16, 6, 6, 21, 16, 16, 6, 21, 21, 16, 16, 21, 21, 21, 16, 16, 21, 21, 21, 16, 16, 21, 21, 21,
+    0, 11, 11, 11, 11, 11, 11, 11, 11, 11, 6, 6, 21, 21, 21, 6, 21, 21, 21, 21, 21, 21, 21, 21, 21,
+]
+
+fn Scan.new(lw: u64, lh: u64) -> Scan {
+    let w = 4u64 << std.num.min<u64>(lw, 3)
+    let h = 4u64 << std.num.min<u64>(lh, 3)
+    let s = Scan { at: [], near: [], low: [], high: [] }
+    let table: u64 = if lw == lh { 0 } else if lw > lh { 1 } else { 2 }
+    for d in 0..w + h - 1 {
+        let by_column = if w == h { d & 1 == 1 } else { w < h }
+        for k in 0..d + 1 {
+            let x = if by_column { d - k } else { k }
+            let y = d - x
+            if x < w && y < h {
+                s.at.push((x * h + y).to_u16())
+                s.near.push((x * PAD + y).to_u16())
+                s.low.push(LOW[table * 25 + std.num.min<u64>(y, 4) * 5 + std.num.min<u64>(x, 4)])
+                s.high.push(if d == 0 { 0 } else if x < 2 && y < 2 { 7 } else { 14 })
+            }
+        }
+    }
+    s
+}
+
+/// The size class that chooses a block's level contexts.
+fn size_class(lw: u64, lh: u64) -> u64 { (lw + lh + 1) / 2 }
+
+/// Where the odds of the number of levels are, and how many symbols they have.
+fn end_odds(lw: u64, lh: u64, chroma: u64) -> (u64, u64) {
+    let k = std.num.min<u64>(lw, 3) + std.num.min<u64>(lh, 3)
+    let starts: [u64; 7] = [C_EOB_BIN_16, C_EOB_BIN_32, C_EOB_BIN_64, C_EOB_BIN_128, C_EOB_BIN_256, C_EOB_BIN_512, C_EOB_BIN_1024]
+    (starts[k] + chroma * (if k < 5 { 2 } else { 1 }) * (5 + k), 5 + k)
+}
+
+/// Bits each symbol takes, in the same places as the odds.
+struct Costs { bits: Vec<f32>, high: Vec<f32>, table: Vec<f32> }
+
+fn Costs.new() -> Costs {
+    let table: Vec<f32> = [12.0]
+    for i in 1..2049u64 { table.push((-(i.to_f64() / 2048.0).log2()).to_f32()) }
+    Costs { bits: Vec.filled(CDF_LEN, 0.0), high: Vec.filled(168 * 16, 0.0), table: move table }
+}
+
+fn Costs.refresh(mut c: Costs, cdf: [u16]) {
+    let g: u64 = 0
+    while g < GROUPS.len() {
+        let at = GROUPS[g].to_u64()
+        let n = GROUPS[g + 1].to_u64()
+        for _ in 0..GROUPS[g + 2].to_u64() {
+            let from: u64 = 32768
+            for i in 0..n {
+                let to = if i + 1 == n { 0 } else { cdf[at + i].to_u64() }
+                c.bits[at + i] = c.table[(from - to + 8) >> 4]
+                from = to
+            }
+            at += n
+        }
+        g += 3
+    }
+    for k in 0..168u64 {
+        let at = C_BR_TOK + k * 4
+        let base: f32 = 0.0
+        for l in 0..12u64 {
+            c.high[k * 16 + l] = base + c.bits[at + l % 3]
+            if l % 3 == 2 { base += c.bits[at + 3] }
+        }
+        c.high[k * 16 + 12] = base
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn golomb_bits(level: u32) -> f32 { (2 * (32 - (level - 14).leading_zeros()) - 1).to_f32() }
+
+/// Bits to say that a block has `n` levels.
+@inline(always)
+@overflow(wrap)
+priv fn end_bits(c: view Costs, at: u64, hi: u64, n: u64) -> f32 {
+    if n <= 2 { return c.bits[at + n - 1] }
+    let bin = 64 - (n - 1).leading_zeros()
+    c.bits[at + bin] + c.bits[hi + bin * 2 + (((n - 1) >> (bin - 2)) & 1)] + (bin - 2).to_f32()
+}
+
+/// What a byte in the map says of a level: its low part twice for the sum of five neighbours, and its whole for that of three.
+@inline(always)
+fn mark(level: u32) -> u8 { if level < 3 { (level * 0x41).to_u8() } else { (0xc0 + std.num.min<u32>(level, 15)).to_u8() } }
+
+@inline(always)
+@overflow(wrap)
+fn around(near: [u8], p: u64) -> (u64, u64) {
+    let three = near[p + 1].to_u32() + near[p + PAD].to_u32() + near[p + PAD + 1].to_u32()
+    let five = three + near[p + 2].to_u32() + near[p + 2 * PAD].to_u32()
+    let hi = three & 63
+    (std.num.min<u32>((five + 64) >> 7, 4).to_u64(), (if hi > 12 { 6 } else { (hi + 1) >> 1 }).to_u64())
+}
+
+@derive(Copy)
+struct Quant { dc: f32, ac: f32, lambda: f32 }
+
+@derive(Copy)
+struct Coded { end: u64, bits: f32, gain: f32 }
+
+/// About how much better off the first `n` waves leave a block: each is dropped, or takes 3.5 bits and 2 more for each step
+/// of its size.
+@overflow(wrap)
+fn estimate(wave: [f32], n: u64, q: Quant) -> f32 {
+    let a = std.simd.f32x4.splat(q.lambda * 3.5)
+    let b = std.simd.f32x4.splat(q.lambda * 2.0 / q.ac)
+    let sum = std.simd.f32x4.splat(0.0)
+    let i: u64 = 0
+    while i < n {
+        let v = std.simd.f32x4.load_slice(wave, i)
+        sum = sum + std.simd.f32x4.max(v * v - a - b * std.simd.f32x4.max(v, std.simd.f32x4.splat(0.0) - v), std.simd.f32x4.splat(0.0))
+        i += 4
+    }
+    std.simd.f32x4.reduce_add(sum)
+}
+
+/// Chooses levels for `wave`, highest first, taking for each the cheapest of the nearest whole ones, and the best place to
+/// end. `gain` is how much squared error they take away. `out` gets the levels in scan order.
+@overflow(wrap)
+@inline(never)
+fn choose(wave: [f32], s: view Scan, c: view Costs, lw: u64, lh: u64, chroma: u64, q: Quant, sign: u64, mut near: [u8], mut out: [i16]) -> Coded {
+    let class = size_class(lw, lh)
+    let n = s.at.len()
+    let i = n
+    let cut = q.ac * 0.55
+    while i > 1 && wave[s.at[i - 1]].abs() < cut { i -= 1 }
+    if i == 1 && wave[0].abs() < q.dc * 0.55 { return Coded { end: 0, bits: 0.0, gain: 0.0 } }
+    let (ends, _) = end_odds(lw, lh, chroma)
+    let kind = class * 2 + chroma
+    let hi = C_EOB_HI_BIT + kind * 22
+    let low = C_BASE_TOK + kind * 164
+    let last = C_EOB_BASE_TOK + kind * 12
+    let high = (std.num.min<u64>(class, 3) * 2 + chroma) * 21 * 16
+    let end: u64 = 0
+    let run: f32 = 0.0
+    let bits: f32 = 0.0
+    let gain: f32 = 0.0
+    let ending: f32 = 0.0
+    while i > 0 {
+        i -= 1
+        let v = wave[s.at[i]]
+        let a = v.abs()
+        let step = if i == 0 { q.dc } else { q.ac }
+        let l = (a / step + 0.5).to_i32()
+        if l == 0 && end == 0 { continue }
+        let p = s.near[i].to_u64()
+        if l == 0 {
+            // Most levels are zero, which leaves nothing to choose.
+            let (five, _) = around(near, p)
+            let b = c.bits[low + (if i == 0 { 0 } else { s.low[i].to_u64() + five }) * 4]
+            run += q.lambda * b
+            bits += b
+            out[i] = 0
+            continue
+        }
+        let sign_bits: f32 = if i == 0 { c.bits[sign] } else { 1.0 }
+        let best_l: i32 = 0
+        let best_j: f32 = 0.0
+        let best_b: f32 = 0.0
+        let best_g: f32 = 0.0
+        if end > 0 {
+            let (five, three) = around(near, p)
+            let at = low + (if i == 0 { 0 } else { s.low[i].to_u64() + five }) * 4
+            let up = high + (s.high[i].to_u64() + three) * 16
+            best_b = c.bits[at]
+            best_j = q.lambda * best_b
+            let k = l
+            while k > 0 && k + 2 > l {
+                let e = k.to_f32() * step
+                let g = e * (a + a - e)
+                let b = sign_bits + (if k < 3 { c.bits[at + k.to_u64()] } else if k < 15 { c.bits[at + 3] + c.high[up + (k - 3).to_u64()] } else { c.bits[at + 3] + c.high[up + 12] + golomb_bits(k.to_u32()) })
+                let j = q.lambda * b - g
+                if j < best_j { best_j = j; best_l = k; best_b = b; best_g = g }
+                k -= 1
+            }
+        }
+        let fresh = false
+        if l > 0 {
+            let edge: u64 = if i == 0 { 0 } else { 1 + (if i > n / 8 { 1 } else { 0 }) + (if i > n / 4 { 1 } else { 0 }) }
+            let at = last + edge * 3
+            let up = high + s.high[i].to_u64() * 16
+            let stop = end_bits(c, ends, hi, i + 1)
+            let now = run + best_j + q.lambda * ending
+            let k = l
+            let best_new = if end > 0 { now } else { 1.0e30 }
+            while k > 0 && k + 2 > l {
+                let e = k.to_f32() * step
+                let g = e * (a + a - e)
+                let b = sign_bits + (if k < 3 { c.bits[at + k.to_u64() - 1] } else { c.bits[at + 2] + (if k < 15 { c.high[up + (k - 3).to_u64()] } else { c.high[up + 12] + golomb_bits(k.to_u32()) }) })
+                let j = q.lambda * (b + stop) - g
+                if j < best_new {
+                    best_new = j
+                    best_j = j - q.lambda * stop
+                    best_l = k
+                    best_b = b
+                    best_g = g
+                    fresh = true
+                }
+                k -= 1
+            }
+            if fresh {
+                for m in i + 1..end { near[s.near[m]] = 0 }
+                end = i + 1
+                run = 0.0
+                bits = 0.0
+                gain = 0.0
+                ending = stop
+            }
+        }
+        if end > 0 {
+            run += best_j
+            bits += best_b
+            gain += best_g
+            out[i] = (if v < 0.0 { -best_l } else { best_l }).to_i16()
+            near[p] = mark(best_l.to_u32())
+        }
+    }
+    for m in 0..end { near[s.near[m]] = 0 }
+    Coded { end, bits: bits + ending, gain }
+}
+
+/// Codes the levels that `choose` found.
+@overflow(wrap)
+fn put_levels(mut w: Coder, mut cdf: [u16], levels: [i16], s: view Scan, lw: u64, lh: u64, chroma: u64, sign: u64, mut near: [u8]) {
+    let class = size_class(lw, lh)
+    let n = s.at.len()
+    let end = levels.len()
+    let kind = class * 2 + chroma
+    let (ends, count) = end_odds(lw, lh, chroma)
+    if end <= 2 { put(mut w, mut cdf, ends, end - 1, count) }
+    else {
+        let bin = 64 - (end - 1).leading_zeros()
+        put(mut w, mut cdf, ends, bin, count)
+        put(mut w, mut cdf, C_EOB_HI_BIT + (kind * 11 + bin) * 2, ((end - 1) >> (bin - 2)) & 1, 2)
+        put_bits(mut w, (end - 1).to_u32() & ((1 << (bin - 2).to_u32()) - 1), (bin - 2).to_u32())
+    }
+    let high = C_BR_TOK + (std.num.min<u64>(class, 3) * 2 + chroma) * 84
+    let i = end
+    while i > 0 {
+        i -= 1
+        let l = levels[i].to_i32().abs().to_u32()
+        let p = s.near[i].to_u64()
+        let (five, three) = around(near, p)
+        if i + 1 == end {
+            let edge: u64 = if i == 0 { 0 } else { 1 + (if i > n / 8 { 1 } else { 0 }) + (if i > n / 4 { 1 } else { 0 }) }
+            put(mut w, mut cdf, C_EOB_BASE_TOK + (kind * 4 + edge) * 3, (std.num.min<u32>(l, 3) - 1).to_u64(), 3)
+        } else {
+            put(mut w, mut cdf, C_BASE_TOK + (kind * 41 + (if i == 0 { 0 } else { s.low[i].to_u64() + five })) * 4, std.num.min<u32>(l, 3).to_u64(), 4)
+        }
+        if l > 2 {
+            let at = high + (s.high[i].to_u64() + three) * 4
+            let rest = std.num.min<u32>(l, 15) - 3
+            for _ in 0..4u64 {
+                let part = std.num.min<u32>(rest, 3)
+                put(mut w, mut cdf, at, part.to_u64(), 4)
+                rest -= part
+                if part < 3 { break }
+            }
+        }
+        near[p] = mark(l)
+    }
+    for i in 0..end {
+        near[s.near[i]] = 0
+        let v = levels[i].to_i32()
+        if v != 0 {
+            if i == 0 { put(mut w, mut cdf, sign, if v < 0 { 1 } else { 0 }, 2) } else { put_bits(mut w, if v < 0 { 1 } else { 0 }, 1) }
+            if v.abs() > 14 { put_golomb(mut w, (v.abs() - 15).to_u32()) }
+        }
+    }
+}

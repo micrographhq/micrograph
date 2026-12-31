@@ -20,7 +20,7 @@ if (process.argv.includes('--version')) {
 
 // The historical benchmark archive contains only native/, engine/ and the root pin.
 if (!process.argv.includes('--compiler-only')) {
-  const workspaces = new Set(['packages/moderation/engine/workspace.blood', 'server-blood/workspace.blood']);
+  const workspaces = new Set(['packages/avif/engine/workspace.blood', 'packages/moderation/engine/workspace.blood', 'server-blood/workspace.blood']);
   if (process.argv.includes('--tracked')) {
     const paths = execFileSync('git', ['ls-files', '-z', '*/workspace.blood'], { encoding: 'utf8' });
     for (const path of paths.split('\0')) if (path) workspaces.add(path);

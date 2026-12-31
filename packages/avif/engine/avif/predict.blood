@@ -1,0 +1,180 @@
+namespace avif
+
+// Guesses of a block from the finished samples around it. `edge[128]` is the corner, with the row above after it and the
+// column on the left before it, nearest first.
+
+const DC: u64 = 0
+const PAETH: u64 = 12
+const CFL: u64 = 13
+
+priv const ANGLES: [u64; 9] = [0, 90, 180, 45, 135, 113, 157, 203, 67]
+
+fn is_angle(mode: u64) -> bool { mode >= 1 && mode <= 8 }
+
+/// Which sides of a block have finished samples.
+@derive(Copy)
+struct Sides { above: bool, left: bool }
+
+/// The mean of the samples around.
+@overflow(wrap)
+fn mean(edge: [u8], w: u64, h: u64, sides: Sides) -> i32 {
+    if !sides.above && !sides.left { return 128 }
+    let sum: u32 = 0
+    if sides.above { for i in 0..w { sum += edge[129 + i].to_u32() } }
+    if sides.left { for i in 0..h { sum += edge[127 - i].to_u32() } }
+    if sides.above && sides.left {
+        sum = (sum + ((w + h) >> 1).to_u32()) >> (w + h).trailing_zeros().to_u32()
+        if w == h { return sum.to_i32() }
+        return ((sum * (if w > h * 2 || h > w * 2 { 0x3334 } else { 0x5556 })) >> 16).to_i32()
+    }
+    let n = if sides.above { w } else { h }
+    ((sum + (n >> 1).to_u32()) >> n.trailing_zeros().to_u32()).to_i32()
+}
+
+/// Samples from one row of a guess to the next.
+const GUESS: u64 = 64
+
+@inline(always)
+priv fn wide(v: i32) -> simd<i16, 16> { std.simd.i16x16.splat(v.to_i16()) }
+
+@inline(always)
+priv fn samples(from: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(from, at)) }
+
+@inline(always)
+@overflow(wrap)
+fn size_of(v: simd<i16, 16>) -> simd<i16, 16> { std.simd.i16x16.max(v, wide(0) - v) }
+
+/// Fills `out`, whose rows are `GUESS` apart, 16 samples at a time, so it may write up to 12 samples past `w`.
+@overflow(wrap)
+fn predict(mode: u64, turn: i32, edge: [u8], w: u64, h: u64, sides: Sides, mut out: [i16]) {
+    if mode == DC || mode == CFL {
+        let v = wide(mean(edge, w, h, sides))
+        for y in 0..h { let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(v, mut out, y * GUESS + x); x += 16 } }
+    } else if mode <= 8 {
+        angled((ANGLES[mode].to_i32() + 3 * turn).to_u64(), edge, w, h, mut out)
+    } else if mode == PAETH {
+        let corner = wide(edge[128].to_i32())
+        for y in 0..h {
+            let l = wide(edge[127 - y].to_i32())
+            let dt = size_of(l - corner)
+            let x: u64 = 0
+            while x < w {
+                let t = samples(edge, 129 + x)
+                let dl = size_of(t - corner)
+                let dc = size_of(l + t - corner - corner)
+                let rest = std.simd.i16x16.select(dt <= dc, t, corner)
+                std.simd.i16x16.store_slice(std.simd.i16x16.select(dl <= std.simd.i16x16.min(dt, dc), l, rest), mut out, y * GUESS + x)
+                x += 16
+            }
+        }
+    } else {
+        // Each way is a mean of a near and a far sample with weights that add to 256.
+        let right = many(edge[128 + w])
+        let bottom = many(edge[128 - h])
+        let full = std.simd.u16x16.splat(256)
+        let round = std.simd.u16x16.splat(128)
+        let one = std.simd.u16x16.splat(1)
+        for y in 0..h {
+            let v = many(SMOOTH[h + y])
+            let l = many(edge[127 - y])
+            let x: u64 = 0
+            while x < w {
+                let u = unsigned(samples(SMOOTH, w + x))
+                let down = v * unsigned(samples(edge, 129 + x)) + (full - v) * bottom
+                let across = u * l + (full - u) * right
+                let sum = if mode == 9 { (down >> one) + (across >> one) + (down & across & one) } else if mode == 10 { down } else { across }
+                let t: [u8; 32] = [0; 32]
+                std.simd.u16x16.store((sum + round) >> std.simd.u16x16.splat(8), mut t, 0)
+                std.simd.i16x16.store_slice(std.simd.i16x16.load(t, 0), mut out, y * GUESS + x)
+                x += 16
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn many(v: u8) -> simd<u16, 16> { std.simd.u16x16.splat(v.to_u16()) }
+
+@inline(always)
+priv fn unsigned(v: simd<i16, 16>) -> simd<u16, 16> {
+    let t: [u8; 32] = [0; 32]
+    std.simd.i16x16.store(v, mut t, 0)
+    std.simd.u16x16.load(t, 0)
+}
+
+/// `n` samples at a slant along `edge` from `at`, `part` 64ths past each. Writes up to 15 more.
+@inline(always)
+@overflow(wrap)
+priv fn slant(edge: [u8], at: u64, part: i32, n: u64, mut out: [i16], to: u64) {
+    let a = wide(64 - part)
+    let b = wide(part)
+    let i: u64 = 0
+    while i < n {
+        std.simd.i16x16.store_slice((samples(edge, at + i) * a + samples(edge, at + 1 + i) * b + wide(32)) >> wide(6), mut out, to + i)
+        i += 16
+    }
+}
+
+/// A line of `n` samples that starts `by` 64ths along `edge` from `first`, for a block `across` the other way.
+@inline(always)
+@overflow(wrap)
+priv fn fan(edge: [u8], first: u64, by: u64, n: u64, across: u64, mut out: [i16], to: u64) {
+    let last = n + std.num.min<u64>(n, across) - 1
+    let skip = std.num.min<u64>(by >> 6, last)
+    let some = std.num.min<u64>(last - skip, n)
+    slant(edge, first + skip, (by & 0x3e).to_i32(), some, mut out, to)
+    for i in some..n { out[to + i] = edge[first + last].to_i16() }
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn angled(angle: u64, edge: [u8], w: u64, h: u64, mut out: [i16]) {
+    if angle == 90 { for y in 0..h { slant(edge, 129, 0, w, mut out, y * GUESS) } }
+    else if angle == 180 {
+        for y in 0..h { let v = wide(edge[127 - y].to_i32()); let x: u64 = 0; while x < w { std.simd.i16x16.store_slice(v, mut out, y * GUESS + x); x += 16 } }
+    } else if angle < 90 {
+        for y in 0..h { fan(edge, 129, (y + 1) * SLOPE[angle >> 1].to_u64(), w, h, mut out, y * GUESS) }
+    } else if angle > 180 {
+        // The same with the sides swapped.
+        let turned: [u8; 160] = [0; 160]
+        for i in 0..2 * h { turned[i] = edge[127 - i] }
+        let line: [i16; 80] = [0; 80]
+        for x in 0..w {
+            fan(turned, 0, (x + 1) * SLOPE[(270 - angle) >> 1].to_u64(), h, w, mut line, 0)
+            for y in 0..h { out[y * GUESS + x] = line[y] }
+        }
+    } else {
+        let dy = SLOPE[(angle - 90) >> 1].to_i32()
+        let dx = SLOPE[(180 - angle) >> 1].to_i32()
+        // Places before `from` look to the column on the left.
+        let from: [u64; 64] = [0; 64]
+        for y in 0..h {
+            let across = 64 - dx * (y + 1).to_i32()
+            from[y] = std.num.min<u64>((-(across >> 6)).to_u64(), w)
+            if from[y] < w { slant(edge, 128, across & 0x3e, w - from[y], mut out, y * GUESS + from[y]) }
+        }
+        let turned: [u8; 96] = [0; 96]
+        for i in 0..h + 1 { turned[i] = edge[128 - i] }
+        let line: [i16; 80] = [0; 80]
+        let top: u64 = 0
+        for x in 0..w {
+            while top < h && from[top] <= x { top += 1 }
+            if top == h { break }
+            let down = (top.to_i32() << 6) - dy * (x + 1).to_i32()
+            slant(turned, (1 + (down >> 6)).to_u64(), down & 0x3e, h - top, mut line, top)
+            for y in top..h { out[y * GUESS + x] = line[y] }
+        }
+    }
+}
+
+/// Moves a plane up or down by `alpha` 8ths of how much brighter each place is than the block.
+@overflow(wrap)
+fn follow_luma(alpha: i32, ac: [i32], w: u64, h: u64, mut out: [i16]) {
+    for y in 0..h {
+        for x in 0..w {
+            let d = alpha * ac[y * GUESS + x]
+            let i = y * GUESS + x
+            out[i] = clip8(out[i].to_i32() + (if d < 0 { -((32 - d) >> 6) } else { (d + 32) >> 6 })).to_i16()
+        }
+    }
+}

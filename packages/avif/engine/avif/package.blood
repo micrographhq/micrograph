@@ -1,0 +1,7 @@
+/// Writes still AVIF images: a small AV1 key-frame encoder and its file wrapper.
+Package {
+    name: "avif"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["avif_*"] }
+}

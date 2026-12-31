@@ -1,0 +1,25 @@
+namespace avif
+
+/// The step number that gives about the quality that Micrograph's WebP has at `quality`, measured on 50 images.
+priv fn step_of(quality: u32) -> i32 {
+    let points: [(i32, i32); 9] = [(1, 220), (30, 140), (60, 117), (70, 108), (80, 91), (87, 67), (92, 44), (96, 31), (100, 8)]
+    let q = quality.to_i32()
+    let k: u64 = 1
+    while points[k].0 < q { k += 1 }
+    let (from, a) = points[k - 1]
+    let (to, b) = points[k]
+    a + (b - a) * (q - from) / (to - from)
+}
+
+/// Encodes an image as AVIF. `room` holds the pixels, 3 or 4 bytes for each, then `profile` bytes of ICC profile, and gets
+/// the file. Returns its size, or 0 if the image is not as described or does not fit.
+@export("avif_encode")
+pub fn encode_pixels(mut room: [u8], width: u32, height: u32, channels: u32, quality: u32, profile: u32) -> u64 {
+    if width == 0 || height == 0 || width > 16384 || height > 16384 || channels < 3 || channels > 4 || quality < 1 || quality > 100 { return 0 }
+    let n = width.to_u64() * height.to_u64() * channels.to_u64()
+    let end = n + profile.to_u64()
+    if room.len() < end { return 0 }
+    let file = encode(Picture { pixels: room[0..n], width: width.to_u64(), height: height.to_u64(), channels: channels.to_u64() }, step_of(quality), room[n..end])
+    if file.len() > room.len() { return 0 }
+    std.slice.copy_bytes(mut room[0..file.len()], file)
+}
