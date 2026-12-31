@@ -76,6 +76,10 @@ test('a second GIF frame prevents automatic clearance', () => {
   const twice = Buffer.concat([single.subarray(0, -1), single.subarray(19)]);
   const limits = { clear: 1, explicit: 1 };
   assert.equal(moderator.check(single, limits).verdict, 'clear');
+  const comment = Buffer.from('21fe022c3b00', 'hex');
+  const frame = single.subarray(0, -1);
+  assert.equal(moderator.check(Buffer.concat([frame, comment, single.subarray(-1)]), limits).verdict, 'clear');
+  assert.equal(moderator.check(Buffer.concat([frame, comment]), limits).verdict, 'unsure');
   assert.equal(moderator.check(twice, limits).verdict, 'unsure');
 });
 

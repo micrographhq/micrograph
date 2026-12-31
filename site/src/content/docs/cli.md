@@ -8,7 +8,7 @@ order: 16
 
 ## Build it
 
-Build it from the [source code](https://github.com/micrographhq/micrograph), on Linux or macOS. You need Node, [Blood](https://blood-lang.org) 0.0.24, Clang 16 or later and a C11 compiler.
+Build it from the [source code](https://github.com/micrographhq/micrograph), on Linux or macOS. You need Node, [the pinned Blood compiler](https://github.com/micrographhq/micrograph/blob/main/workspace.blood) and Clang 16 or later.
 
 ```sh
 git clone https://github.com/micrographhq/micrograph
@@ -27,4 +27,4 @@ out/micrograph input.jpg --sizes 160,400,800,1600
 - The output's extension chooses the format: `.jpg`, `.jpeg`, `.webp` or `.png`.
 - `--sizes` adds each size to the name, as in `input-160.jpg`. Give an output name too to change the name and format.
 - Existing files are never overwritten.
-- Keep `libmicrograph.so`, or `libmicrograph.dylib` on macOS, in the same folder as the program.
+- The executable runs on its own. You can copy it without the shared library.

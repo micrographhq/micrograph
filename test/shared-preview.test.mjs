@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -55,4 +56,20 @@ test('a BlurHash among the variants takes its own components, and nothing about 
   assert.throws(() => engine.variants(input, [{ ...HASH, size: 400 }]), /size can't go with format: 'blurhash'/);
   assert.throws(() => engine.variants(input, [{ ...HASH, componentsX: 10 }]), RangeError);
   assert.throws(() => engine.thumbnail(input, HASH), RangeError);
+});
+
+test('Blood matches the original JS encoder for every BlurHash component grid', async () => {
+  const engine = await load(wasm);
+  const grids = Array.from({ length: 81 }, (_, i) => ({
+    ...HASH, componentsX: i % 9 + 1, componentsY: Math.floor(i / 9) + 1,
+  }));
+  // SHA-256 of the 81 newline-separated hashes from the pre-migration encoder.
+  for (const [file, expected] of [
+    ['interlaced.gif', 'f323afe33f6210f9292fcf571e0598bcb3d79e73d81e0d8901db40a361ebf14c'],
+    ['turn6.webp', 'dae4350e7e214074486f8c9162fbe1f9cecd2dd75b794d50dd3323defbae631e'],
+    ['scans-progressive.jpg', 'bce89a9b73a2ac0830d20ce5aebacc503bb305e74dcb2b5c750b637e55ea10c6'],
+  ]) {
+    const hashes = engine.variants(readFileSync('test/fixtures/' + file), grids);
+    assert.equal(createHash('sha256').update(hashes.join('\n')).digest('hex'), expected, file);
+  }
 });

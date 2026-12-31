@@ -1,0 +1,86 @@
+namespace image.jpeg
+
+/// Append one, two or four big-endian Base83 digits.
+priv fn digits83(mut out: Vec<u8>, value: u32, places: u32) {
+    let alphabet = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~"
+    let divisor: u32 = 1
+    for _ in 1..places { divisor *= 83 }
+    for _ in 0..places {
+        out.push(alphabet[value / divisor % 83])
+        divisor /= 83
+    }
+}
+
+/// Even entries are the linear values of the 256 input levels. Odd entries
+/// are the half-level thresholds for rounding the average back to sRGB.
+priv fn linear_levels() -> [f64; 511] {
+    let table = [0.0f64; 511]
+    for i in 0..511u64 {
+        let v = i.to_f64() / 510.0
+        table[i] = if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+    }
+    table
+}
+
+priv const LINEAR_LEVELS: [f64; 511] = linear_levels()
+
+priv fn hash_srgb(v: f64) -> u32 {
+    let low: u32 = 0
+    let high: u32 = 255
+    while low < high {
+        let mid = (low + high) / 2
+        if v < LINEAR_LEVELS[mid * 2 + 1] { high = mid } else { low = mid + 1 }
+    }
+    low
+}
+
+/// The component count fits in one job field: 1 + (nx - 1) + 9 * (ny - 1).
+priv fn blurhash(rgb: [u8], components: u32) -> Vec<u8> {
+    let w = rgb[0].to_u64()
+    let h = rgb[2].to_u64()
+    let nx = (components.to_u64() - 1) % 9 + 1
+    let ny = (components.to_u64() - 1) / 9 + 1
+    let pixels: Vec<f64> = Vec.with_capacity(w * h * 3)
+    for v in rgb[4..rgb.len()] { pixels.push(LINEAR_LEVELS[v.to_u64() * 2]) }
+    let cos_x: Vec<f64> = Vec.with_capacity(nx * w)
+    for i in 0..nx {
+        for x in 0..w { cos_x.push(std.f64.cos(3.141592653589793 * i.to_f64() * x.to_f64() / w.to_f64())) }
+    }
+    let peak: f64 = 0.0
+    let factors: Vec<f64> = Vec.with_capacity(nx * ny * 3)
+    for j in 0..ny {
+        for i in 0..nx {
+            let sums = [0.0f64; 3]
+            let dc = i == 0 && j == 0
+            let scale = (if dc { 1.0f64 } else { 2.0 }) / (w * h).to_f64()
+            for y in 0..h {
+                let cy = std.f64.cos(3.141592653589793 * j.to_f64() * y.to_f64() / h.to_f64())
+                for x in 0..w {
+                    let basis = cy * cos_x[i * w + x]
+                    let p = (y * w + x) * 3
+                    for c in 0..3u64 { sums[c] += basis * pixels[p + c] }
+                }
+            }
+            for sum in sums {
+                let value = sum * scale
+                if !dc && value.abs() > peak { peak = value.abs() }
+                factors.push(value)
+            }
+        }
+    }
+    let maximum = std.num.clamp<f64>(peak * 166.0 - 0.5, 0.0, 82.0).to_u32()
+    let out: Vec<u8> = Vec.with_capacity_u8(4 + 2 * nx * ny)
+    digits83(mut out, components - 1, 1)
+    digits83(mut out, maximum, 1)
+    digits83(mut out, (hash_srgb(factors[0]) << 16) | (hash_srgb(factors[1]) << 8) | hash_srgb(factors[2]), 4)
+    for i in 1..nx * ny {
+        let code: u32 = 0
+        for c in 0..3u64 {
+            let v = factors[i * 3 + c] * 166.0 / (maximum + 1).to_f64()
+            let signed = if v < 0.0 { -(-v).sqrt() } else { v.sqrt() }
+            code = 19 * code + std.num.clamp<f64>(signed * 9.0 + 9.5, 0.0, 18.0).to_u32()
+        }
+        digits83(mut out, code, 2)
+    }
+    out
+}

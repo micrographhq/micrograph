@@ -82,6 +82,22 @@ priv fn gif_header(b: [u8], caps: Caps) -> GifImage fails { Error } {
         interlaced: flags & 64 != 0, background, transparent, palette, entries, start: at }
 }
 
+/// Skip the first image's compressed sub-blocks and any trailing extensions.
+/// Only a trailer proves the image is single-frame. Treat truncation as uncertain.
+priv fn gif_may_animate(b: [u8], start: u64) -> bool {
+    let at = start
+    while at < b.len() {
+        let size = b[at].to_u64()
+        at += 1 + size
+        if size != 0 { continue }
+        if at >= b.len() { return true }
+        if b[at] == 0x3b { return false }
+        if b[at] != 0x21 { return true }
+        at += 2
+    }
+    true
+}
+
 priv fn gif_row(mut list: Vec<Shrinker>, g: view GifImage, indices: [u8], colors: [u32; 256], mut row: [u8]) fails { Error } {
     for x in 0..g.header.w.to_u64() {
         let color = g.background

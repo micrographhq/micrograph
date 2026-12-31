@@ -6,7 +6,7 @@ An experiment: one program, all in Blood, with no C or OpenSSL, that resizes ima
 
 ## Build and run
 
-On Linux with [Blood](https://github.com/anomalyco/blood) 0.0.27, from the repository root:
+On Linux with [the pinned Blood compiler](../workspace.blood) and Node, from the repository root:
 
 ```sh
 sh server-blood/build.sh
@@ -30,7 +30,7 @@ out/micrograph-server-blood --public --s3-bucket images --s3-region auto --s3-en
 
 One thread talks to clients. It hands each image request to a pool of workers, which check the signature, read the original and resize it. A request that waits 10 seconds for a worker gets 503. The engine is called directly, so a finished image is never copied out of a shared library.
 
-The published engine still builds with the Blood version in the main README. `build.sh` copies the engine and builds this server with 0.0.27.
+The server workspace includes network and TLS dependencies. The build copies the engine into that workspace so the standalone engine stays dependency-free.
 
 ## Limits
 

@@ -59,7 +59,6 @@ priv struct WebpHuffTree {
 /// and `triple` packs `(alpha << 24) | (blue << 8) | total_bits` (bit 6 marks a
 /// single-channel fallback sentinel).
 /// `mode`: 0 = direct compact u16 roots, 1 = pair, 2 = triple.
-@derive(Copy)
 priv struct WebpCombo {
     triple: [u32; 1024] = [0u32; 1024],
     pair: [u32; 1024] = [0u32; 1024],

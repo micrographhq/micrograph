@@ -2,6 +2,7 @@
 # Builds the native engine of @micrograph/server-node for x64 and ARM64. Run from the repository root on Linux, with
 # Blood, gcc and Node, and gcc for the other processor, such as gcc-aarch64-linux-gnu on an x64 machine.
 set -eu
+node native/check-blood.mjs --compiler
 mkdir -p out packages/server-node/native
 headers=$(node -p 'require("node:path").resolve(process.execPath, "../../include/node")')
 for arch in x64 arm64; do

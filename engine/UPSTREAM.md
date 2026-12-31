@@ -6,8 +6,11 @@ tests and with JPEG parser changes, before this repository's first commit, so th
 The code follows v0.0.23 (upstream commit f3fc22c). The whole upstream change to `pkg/image` between the
 two releases was applied, apart from tests and the package README.
 
-The pinned compiler is v0.0.24 (upstream commit 41b020d). Nothing in its `pkg/image` needed porting: it fixes BMP, a
-PNG buffer hint and 4:4:4 JPEG rounding in code that is not here, and otherwise only merges duplicated helpers.
+The compiler and server dependencies are pinned to [v0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+(source tag `c3b7430d145ebedb7248e0b92a86780d14c8c211`). The vendored image library has a separate history.
+The 0.0.24–0.0.28 comparison includes new TIFF and TGA codecs, PNG changes and JPEG and VP8
+optimizations. This compiler update does not import those codecs or replace the local streaming paths.
+Blood's MIT licence is unchanged. The FDLIBM notices follow 0.0.28.
 
 `engine/image` then dropped everything that Micrograph does not call: the other formats, the general encoders and
 resamplers, and Blood's own API for them. Keep it that way: `blood lint --dead` must report nothing.
@@ -28,9 +31,9 @@ resamplers, and Blood's own API for them. Keep it that way: `blood lint --dead` 
 2. Review the local delta by comparing `engine/image` with `pkg/image` in the upstream release named above. Upstream patches do not apply cleanly,
    so port the fixes to code that is still here by hand.
    Preserve the original license and update third-party notices with the imports.
-3. Build both Wasm artifacts using the same compiler. Run `npm run verify` and compare native
+3. Build all three Wasm artifacts using the same compiler. Run `npm run verify` and compare native
    and Wasm output with `npm run build:native && npm run test:native` on Linux.
-4. Run the quality, variant and fuzz suites with the external inputs documented in the README.
+4. Run the quality, variant and fuzz suites with the external inputs documented in CONTRIBUTING.md.
    Compare warm latency and memory on the same machine with the same input hashes.
 5. Commit source and the corresponding binaries together. Record any changed tolerances, compiler
    version or benchmark configuration in the review.
