@@ -59,3 +59,5 @@ Adjust the [pool settings](/docs/batches/#pool-settings) to suit your server. Up
 - Choose storage names in your app. Never use an uploaded filename as a filesystem path.
 - If you only need the resized images, store those and discard the original. The WebP copies omit the original’s EXIF metadata, including GPS coordinates.
 - To make other sizes later, when a page asks for them, use the [Node.js image server](/docs/server-node/).
+
+See [local image moderation](/docs/moderation/) to evaluate the experimental explicit content check on uploads.
