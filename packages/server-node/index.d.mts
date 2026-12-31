@@ -50,6 +50,6 @@ export interface ImageServer {
 
 /**
  * GET /img/<name>?width=800&format=webp answers with that image from the folder or bucket, resized. Takes size, or
- * width and height with fit and position, and dpr, quality and format, which can be 'auto' to follow the browser.
+ * width and height with fit and position, and crop, enlarge, dpr, quality and format, which can be 'auto' to follow the browser.
  */
 export function createImageServer(options: ImageServerOptions): Promise<ImageServer>;

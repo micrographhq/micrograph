@@ -35,7 +35,7 @@ export interface Resizer {
 }
 /**
  * GET /img/<name>?width=800&format=webp answers with that image from the bucket, resized. Takes size, or width and
- * height with fit and position, and dpr, quality and format,
+ * height with fit and position, and crop, enlarge, dpr, quality and format,
  * which can be 'auto' to follow the browser. Without `signingKeyBinding`, anyone who knows an image's name can see it.
  */
 export function resizer(options?: ResizerOptions): Resizer;

@@ -80,7 +80,8 @@ static int32_t make(Job *job) {
     if (!info[0] || !info[1]) return BROKEN; // a trap in the engine returns 0
     if ((double)info[0] * info[1] > job->most_pixels) return TOO_MANY_PIXELS;
     if (request[7] == AUTO) request[7] = info[3] ? PNG : 0;
-    int32_t pixels = thumb_pixels(job->input, job->length, (uint32_t)request[0], (uint32_t)request[1], (uint32_t)request[2], 0, 0, 1, 1);
+    int32_t pixels = thumb_pixels(job->input, job->length, (uint32_t)request[0], (uint32_t)request[1], (uint32_t)request[2],
+        request[8], request[9], request[10], request[11]);
     if (pixels <= 0) return pixels ? pixels : BROKEN;
     // Only what is written takes memory.
     size_t room = (size_t)pixels * (request[7] == PNG ? 5 : 3) + 65536 + (job->length < 4 << 20 ? job->length : 4 << 20);

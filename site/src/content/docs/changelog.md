@@ -8,6 +8,13 @@ order: 17
 
 While versions start with 0, a new middle number, such as 0.5 to 0.6, can break existing code.
 
+## 0.7.2: crop and enlarge in addresses
+
+`@micrograph/core` 0.7.2, `cloudflare` 0.5.1 and `server-node` 0.2.3.
+
+- Image addresses take [`crop` and `enlarge`](/docs/cloudflare/#address-options), as in `?crop=0.2,0.1,0.4,0.4&width=400&height=400&enlarge=1`. Both were ignored before.
+- `micrographProvider` and `signedUrls` write them, from the same `crop` and `enlarge` as `thumbnail`.
+
 ## 0.7.1: S3 on Cloudflare
 
 `@micrograph/cloudflare` 0.5.0, `core` 0.7.1 and `server-node` 0.2.2.
