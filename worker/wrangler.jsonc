@@ -1,6 +1,7 @@
 {
   "name": "micrograph",
-  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // The Worker fills in the link preview of /alphabet, so it answers there instead of the file.
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/alphabet", "/alphabet/"] },
   "main": "src/index.js",
   // Cloudflare's build does not install the packages, so their imports of the library use the file here.
   "alias": { "@micrograph/core/internal/address": "../responsive/address.mjs" },

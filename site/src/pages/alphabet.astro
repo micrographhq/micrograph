@@ -1,18 +1,17 @@
 ---
 import Base from '../layouts/Base.astro';
-
-const most = 40; // letters in a text
+import { GAP, LINE, MOST, SPACE } from '../../../worker/public/letters.js';
 ---
 <Base title="Alphabet | Micrograph" description="A to Z in blood cell lettering. Type your own words and send the link." canonicalPath="/alphabet/" hidden>
   <main id="alphabet">
     <canvas id="field" aria-hidden="true"></canvas>
     <h1>Alphabet</h1>
     <!-- alphabet.js fills this in, and smear.js draws a blood cell for each O. -->
-    <div id="letters" role="img" aria-label="The letters A to Z">
-      {Array.from({ length: most }, () => <i class="cell" data-facing></i>)}
+    <div id="letters" role="img" aria-label="The letters A to Z" style={`--gap: ${GAP}; --space: ${SPACE}; --line: ${LINE - 1}`}>
+      {Array.from({ length: MOST }, () => <i class="cell" data-facing></i>)}
     </div>
     <form>
-      <div class="organic-rule"><input id="text" maxlength={most} placeholder="Type something" aria-label="Your text" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" /></div>
+      <div class="organic-rule"><input id="text" maxlength={MOST} placeholder="Type something" aria-label="Your text" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" /></div>
       <button type="button" id="send" class="copy" aria-live="polite">Copy link</button>
     </form>
   </main>
@@ -21,7 +20,8 @@ const most = 40; // letters in a text
 </Base>
 
 <style is:global>
-  /* Everything always fits on the screen, so that dragging a letter never gets in the way of scrolling. */
+  /* Everything fits on the screen, so that dragging a letter never gets in the way of scrolling. Only the alphabet on a
+     phone doesn't, which alphabet.js marks with data-scrolls. */
   #alphabet {
     position: relative;
     isolation: isolate;
@@ -35,11 +35,11 @@ const most = 40; // letters in a text
   }
   #field { position: absolute; z-index: -1; left: 0; top: 0; image-rendering: pixelated; }
   #alphabet h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #letters { flex: 1; min-height: 0; width: 94%; max-width: 1500px; margin: 0 auto; display: flex; flex-direction: column; justify-content: center; gap: calc(var(--tall) * .27); }
-  #letters div { display: flex; justify-content: center; gap: calc(var(--tall) * .5); }
-  #letters span { display: flex; gap: calc(var(--tall) * .17); }
+  #letters { flex: 1; min-height: 0; width: 94%; max-width: 1500px; margin: 0 auto; display: flex; flex-direction: column; justify-content: center; gap: calc(var(--tall) * var(--line)); }
+  #letters div { display: flex; justify-content: center; gap: calc(var(--tall) * var(--space)); }
+  #letters span { display: flex; gap: calc(var(--tall) * var(--gap)); }
   #letters i { flex: none; height: var(--tall); }
-  #letters .cell { width: var(--tall); margin: 0 calc(var(--tall) * -.04); }
+  #letters .cell { width: var(--tall); }
   #letters > .cell { display: none; }
   #alphabet form { flex: none; display: flex; justify-content: center; align-items: center; gap: 28px; }
   #alphabet .organic-rule { flex: 0 1 300px; min-width: 0; border-bottom: 1px solid var(--line); }
@@ -48,6 +48,14 @@ const most = 40; // letters in a text
   #send { flex: none; min-width: 124px; height: 40px; padding: 0 20px; }
   #alphabet.live .organic-rule { border-color: transparent; }
   #alphabet.live #send, #alphabet.live #send:enabled:is(:hover, :focus-visible, :active) { background: none; border-color: transparent; box-shadow: none; transform: none; }
+  /* The keyboard covers the bottom of a phone, so the box is at the top. */
+  @media (max-width: 700px) and (orientation: portrait) {
+    #alphabet { gap: 36px; padding: 80px 12px 20px; }
+    #alphabet form { order: -1; padding: 0 8px; }
+    #letters { width: 100%; }
+    #alphabet[data-scrolls] { height: auto !important; min-height: 100svh; padding-bottom: 40px; }
+    #alphabet[data-scrolls] #letters { flex: none; }
+  }
   @media (max-height: 500px) { #alphabet { padding: 68px 20px 12px; gap: 8px; } }
   @media (scripting: none) { #letters, #alphabet form { visibility: hidden; } }
 </style>

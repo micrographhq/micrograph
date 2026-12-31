@@ -5,6 +5,8 @@ export const CELL = 12, MEMBRANE = 160 * 3; // numbers per cell and in the membr
 export const PIXEL = 3; // CSS pixels per dither pixel
 export const FRAME = 1000 / 30;
 export const calm = matchMedia('(prefers-reduced-motion: reduce)');
+// Whether a finger only scrolls. It does where letters fill a page longer than the screen, which alphabet.js marks.
+export const yields = (pointerType) => pointerType === 'touch' && 'scrolls' in field.dataset;
 const ctx = canvas.getContext('2d');
 
 export let wasm;
