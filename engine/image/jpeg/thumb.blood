@@ -1167,7 +1167,7 @@ priv fn zigzag_quant(q: [u16; 64]) -> [i32; 64] {
 
 /// `Preview` is a small RGB image to analyse.
 @derive(Copy, Eq)
-pub enum Format { Jpeg, Webp, Png, Preview }
+pub enum Format { Jpeg, Webp, Png, Preview, Pixels }
 
 /// One file to write, and its place in the results.
 @derive(Copy)
@@ -1178,7 +1178,7 @@ pub struct Order { fit: Fit, margin: u32, orientation: u32, jobs: Vec<Job> }
 
 /// The order with only its PNG files, or only its others.
 pub fn Order.only(o: Order, png: bool) -> Order {
-    Order { fit: o.fit, margin: o.margin, orientation: o.orientation, jobs: [job for job in o.jobs if (job.format == .Png) == png] }
+    Order { fit: o.fit, margin: o.margin, orientation: o.orientation, jobs: [job for job in o.jobs if (job.format == .Png || job.format == .Pixels) == png] }
 }
 
 /// The source's colour profile, as JPEG segments and whole, for the other formats.
@@ -1368,7 +1368,7 @@ priv fn write_file(picture: view Picture, job: Job) -> Vec<u8> {
     let profile = picture.profile
     let tw = planes[0].out_w.to_u32()
     let th = planes[0].out_h.to_u32()
-    if job.format == .Png { return png_output(planes, o, picture.direct, picture.mixed, profile.whole) }
+    if job.format == .Png || job.format == .Pixels { return png_output(planes, o, picture.direct, picture.mixed, profile.whole, job.format == .Pixels) }
     if job.format == .Preview { return preview_rgb(planes, o) }
     let webp = job.format == .Webp
     let which: u64 = if webp { planes[0].outputs.len() - 1 } else { 0 }

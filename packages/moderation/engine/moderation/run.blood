@@ -1,7 +1,5 @@
 namespace moderation
 
-/// Pairs of tokens to merge in each block. Tokens that look alike say little more than one, and this halves the work.
-priv const MERGED: u64 = 44
 /// Rows to take through a step at a time, so that they stay in the cache.
 priv const ROWS: u64 = 8
 
@@ -141,10 +139,9 @@ priv fn shares(mut row: [f32]) {
 
 /// What every token takes from the others. `x` has each token's question, key and value, and `sizes` how many tokens
 /// each has been merged from, so that it counts as that many.
-priv fn attention(x: [f32], sizes: [f32]) -> Vec<f32> {
+priv fn attention(x: [f32], sizes: [f32], queries: u64, mut out: [f32]) {
     let tokens = sizes.len()
     let all = room(tokens)
-    let out: Vec<f32> = Vec.filled(tokens * WIDTH, 0.0)
     let keys: Vec<f32> = Vec.filled(all * HEAD, 0.0)
     let values: Vec<f32> = Vec.filled(all * HEAD, 0.0)
     let weight: Vec<f32> = Vec.filled(all, -NONE)
@@ -165,8 +162,8 @@ priv fn attention(x: [f32], sizes: [f32]) -> Vec<f32> {
             }
         }
         let from: u64 = 0
-        while from < tokens {
-            let count = std.num.min<u64>(ROWS, tokens - from)
+        while from < queries {
+            let count = std.num.min<u64>(ROWS, queries - from)
             for n in 0..count { for i in 0..HEAD { asked[n * HEAD + i] = x[(from + n) * WIDTH * 3 + h * HEAD + i] } }
             mix(asked[0..count * HEAD], HEAD, keys, weight, -NONE, NONE, mut seen[0..count * all])
             for n in 0..count { shares(mut seen[n * all..(n + 1) * all]) }
@@ -175,16 +172,15 @@ priv fn attention(x: [f32], sizes: [f32]) -> Vec<f32> {
             from += count
         }
     }
-    out
 }
 
 /// An even token, and the odd one whose key is most like its own.
 @derive(Copy)
 priv struct Pair { likeness: f32, even: u64, odd: u64 }
 
-/// Merges the `MERGED` even tokens that are most like an odd one into it. The first token has the answer, and stays.
+/// Merges the `merges` even tokens that are most like an odd one into it. The first token has the answer, and stays.
 /// `asked` is as for `attention`. The method is Token Merging, by Bolya and others.
-priv fn merge(mut x: Vec<f32>, mut sizes: Vec<f32>, asked: [f32]) {
+priv fn merge(mut x: Vec<f32>, mut sizes: Vec<f32>, asked: [f32], merges: u64) {
     let tokens = sizes.len()
     let evens = (tokens + 1) / 2
     let odds = tokens / 2
@@ -217,7 +213,7 @@ priv fn merge(mut x: Vec<f32>, mut sizes: Vec<f32>, asked: [f32]) {
     pairs.sort_by { a, b => if a.likeness > b.likeness { .Less } else if a.likeness < b.likeness { .Greater } else { .Equal } }
     let goes: Vec<bool> = Vec.filled(evens, false)
     for t in 0..tokens { for i in 0..WIDTH { x[t * WIDTH + i] *= sizes[t] } }
-    for p in pairs[0..std.num.min<u64>(MERGED, (tokens - 1) / 2)] {
+    for p in pairs[0..std.num.min<u64>(merges, (tokens - 1) / 2)] {
         goes[p.even] = true
         for i in 0..WIDTH { x[(p.odd * 2 + 1) * WIDTH + i] += x[p.even * 2 * WIDTH + i] }
         sizes[p.odd * 2 + 1] += sizes[p.even * 2]
@@ -234,17 +230,12 @@ priv fn merge(mut x: Vec<f32>, mut sizes: Vec<f32>, asked: [f32]) {
     sizes = grown
 }
 
-/// How likely a `SIDE` square of RGB from -1 to 1 is to be explicit.
-fn score(m: view Model, rgb: [f32]) -> f32 {
+/// Scores an upright RGB image after resampling to the model square.
+fn score(m: view Model, rgb: [u8], width: u64, height: u64, merges: u64) -> f32 {
     let x: Vec<f32> = Vec.filled(TOKENS * WIDTH, 0.0)
     let patches: Vec<f32> = Vec.filled(ACROSS * PATCH * PATCH * 3, 0.0)
     for row in 0..ACROSS {
-        for p in 0..ACROSS {
-            for y in 0..PATCH {
-                let from = ((row * PATCH + y) * SIDE + p * PATCH) * 3
-                for i in 0..PATCH * 3 { patches[(p * PATCH + y) * PATCH * 3 + i] = rgb[from + i] }
-            }
-        }
+        patch_row(rgb, width, height, row, mut patches)
         let to = (1 + row * ACROSS) * WIDTH
         dense(patches, PATCH * PATCH * 3, m.layers[0], -NONE, NONE, mut x[to..to + ACROSS * WIDTH])
     }
@@ -260,11 +251,16 @@ fn score(m: view Model, rgb: [f32]) -> f32 {
         let end = x.len()
         norm(x, m.layers[at], mut even[0..end])
         dense(even[0..end], WIDTH, m.layers[at + 1], -NONE, NONE, mut asked[0..end * 3])
-        dense(attention(asked[0..end * 3], sizes), WIDTH, m.layers[at + 2], -NONE, NONE, mut added[0..end])
-        for i in 0..end { x[i] += added[i] }
-        merge(mut x, mut sizes, asked[0..end * 3])
-        let tokens = sizes.len()
-        norm(x, m.layers[at + 3], mut even[0..tokens * WIDTH])
+        // The classifier only reads token zero. It still needs every key and value.
+        let final_block = b + 1 == DEPTH
+        let queries: u64 = if final_block { 1 } else { sizes.len() }
+        let used = queries * WIDTH
+        attention(asked[0..end * 3], sizes, queries, mut even[0..used])
+        dense(even[0..used], WIDTH, m.layers[at + 2], -NONE, NONE, mut added[0..used])
+        for i in 0..used { x[i] += added[i] }
+        if !final_block && merges > 0 { merge(mut x, mut sizes, asked[0..end * 3], merges) }
+        let tokens: u64 = if final_block { 1 } else { sizes.len() }
+        norm(x[0..tokens * WIDTH], m.layers[at + 3], mut even[0..tokens * WIDTH])
         let from: u64 = 0
         while from < tokens {
             let count = std.num.min<u64>(ROWS, tokens - from)
@@ -273,7 +269,7 @@ fn score(m: view Model, rgb: [f32]) -> f32 {
             dense(wide[0..count * WIDTH * 4], WIDTH * 4, m.layers[at + 5], -NONE, NONE, mut added[from * WIDTH..(from + count) * WIDTH])
             from += count
         }
-        for i in 0..x.len() { x[i] += added[i] }
+        for i in 0..tokens * WIDTH { x[i] += added[i] }
     }
     let last = m.layers.len() - 2
     let answer: Vec<f32> = Vec.filled(WIDTH, 0.0)

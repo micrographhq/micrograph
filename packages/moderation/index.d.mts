@@ -4,6 +4,10 @@ export interface CheckOptions {
   clear?: number;
   /** Scores over this are `explicit`. 0.8 by default. */
   explicit?: number;
+  /** Pairs merged per intermediate block, 0 to 44. Defaults to 44. */
+  merges?: number;
+  /** Recheck uncertain still images without merging. Defaults to false. */
+  retry?: boolean;
 }
 export interface CheckResult {
   /** How likely the model finds it that the image is explicit, from 0 to 1. */

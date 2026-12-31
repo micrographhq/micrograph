@@ -49,3 +49,31 @@ test('a damaged model is refused', async () => {
     await assert.rejects(loadModerator({ engine, wasm, model: broken }), /damaged model/);
   }
 });
+
+test('raw pixels and the last block preserve pre-change scores', async () => {
+  for (const [name, score] of [['grey.jpg', 0.0498984009], ['clear.webp', 0.1903062314], ['bands.jpg', 0.1214774922]]) {
+    const input = await read('../../../test/fixtures/' + name);
+    assert.ok(Math.abs(moderator.check(input).score - score) < 1e-5);
+  }
+});
+
+test('retry uses the unmerged score only for uncertain images', () => {
+  const reference = moderator.check(railway, { merges: 0 });
+  const retried = moderator.check(railway, { clear: 0, explicit: 1, retry: true });
+  assert.equal(retried.score, reference.score);
+  assert.deepEqual(moderator.check(railway, { retry: true }), moderator.check(railway));
+  for (const merges of [-1, 45, 0.5, NaN]) assert.throws(() => moderator.check(railway, { merges }), RangeError);
+});
+
+test('same-size model damage is refused', async () => {
+  const changed = model.slice().map((byte, i) => i === 100 ? byte ^ 1 : byte);
+  await assert.rejects(loadModerator({ engine, wasm, model: changed }), /damaged model/);
+});
+
+test('a second GIF frame prevents automatic clearance', () => {
+  const single = Buffer.from('47494638396101000100800000000000ffffff2c00000000010001000002024401003b', 'hex');
+  const twice = Buffer.concat([single.subarray(0, -1), single.subarray(19)]);
+  const limits = { clear: 1, explicit: 1 };
+  assert.equal(moderator.check(single, limits).verdict, 'clear');
+  assert.equal(moderator.check(twice, limits).verdict, 'unsure');
+});

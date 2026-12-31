@@ -7,6 +7,7 @@ const POINT_FIRST = -5;
 const MAX_EDGE = 4096;
 const FORMATS = ['jpeg', 'webp', 'png'];
 const PREVIEW = 3;
+const PIXELS = 5;
 // A 64-pixel preview, which a BlurHash is made from.
 const HASH_PLAN = [64, 64, 0, 0.5, 0.5, 80, 100, PREVIEW, 0, 0, 1, 1];
 // Where an engine keeps what only our own packages and site use. Registered, so that they need not import it.
@@ -234,6 +235,9 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
       return make(input, [plan(input, options)])[0];
     },
     [INTERNAL]: {
+      moderationPixels(input) {
+        return make(input, [[448, 448, 0, 0.5, 0.5, 80, 100, PIXELS, ...WHOLE]])[0];
+      },
       /**
        * A result from an image whose pixels you have as 8-bit 4:2:0 samples, as video decoders give them. `head` is a PNG of
        * the whole image's size in 8-bit RGB, with its profile and orientation but no image data. `factors` turn samples into
@@ -299,7 +303,7 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
 
   /** Bytes to set aside for a file. Most need far less than the `careful` amount. */
   function room([, , , , , quality, , format], pixels, careful) {
-    return format === POINT ? 16 : pixels * (format === 2 ? 5 : careful || quality > 90 || format === PREVIEW ? 3 : 1) + 65536;
+    return format === POINT ? 16 : pixels * (format === 2 || format === PIXELS ? 5 : careful || quality > 90 || format === PREVIEW ? 3 : 1) + 65536;
   }
 
   /** Gives each smart crop in `plans` its point, from a decode of its own. */
@@ -474,7 +478,7 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
     // Whole rasters need four bytes per pixel. Progressive coefficient storage
     // varies with reduction level, so this is an admission estimate, not a cap.
     const decode = info.fullRaster ? 4 * source : info.progressive ? source : 0;
-    const estimate = file.input.length + file.length + cap + decode + pixels * (format === 2 ? 18 : format === 1 ? 12 : 5);
+    const estimate = file.input.length + file.length + cap + decode + pixels * (format === 2 || format === PIXELS ? 18 : format === 1 ? 12 : 5);
     if (estimate > maxEstimatedBytes) throw new RangeError('image exceeds the estimated memory budget');
     return maxEstimatedBytes - estimate;
   }
