@@ -35,7 +35,9 @@ export function createImages(resize, options = {}, source) {
     get: (name, env) => env[bucket].get(name),
   };
   const widths = checkWidths(askedWidths);
-  const base = path.replace(/\/+$/, '') + '/';
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  const base = path.slice(0, end) + '/';
   return { fetch, cached: { fetch: produce } };
 
   async function fetch(request, env, ctx) {

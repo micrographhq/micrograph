@@ -148,7 +148,7 @@ test('with a key, only signed addresses work', async t => {
   assert.equal((await get(src)).status, 200);
   const shared = '/img/odd/tea%20%26%20%E5%92%96%E5%95%A1.jpg?width=320&height=180&position=top-left&format=webp&v=one+two&s=a5gM3t2z9F61f38BJcrW5NDGTRkJQgHdFR3E7bsGPU4';
   assert.equal((await get(shared)).status, 200);
-  for (const bad of [shared.split('&s=')[0], shared + 'x', shared + '&v=x', shared.replace('320', '321'), shared.replace('tea', 'cup'), shared.replace('+', '%20')]) {
+  for (const bad of [shared.split('&s=')[0], shared + 'x', shared + '&v=x', shared.replace('320', '321'), shared.replace('tea', 'cup'), shared.replaceAll('+', '%20')]) {
     assert.equal((await get(bad)).status, 403, bad);
   }
 });
