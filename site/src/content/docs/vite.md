@@ -1,7 +1,7 @@
 ---
 title: Vite plugin
 nav: Vite
-description: Makes responsive copies of the images you import while your site is built. For Vite 6, 7 and 8, on Node 22 or later.
+description: Makes responsive copies of the images you import while your site is built. For Vite 6, 7 and 8, on Node 24 or later.
 group: Integrations
 order: 8
 ---

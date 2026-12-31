@@ -33,7 +33,7 @@ export const GET: APIRoute = async () => {
 - \`@micrograph/react\`: Zero-Wasm ~2 KB responsive \`<Image>\` component for React 18 and 19 (server component compatible).
 - \`@micrograph/vue\`: Zero-Wasm ~2 KB responsive \`<Image>\` component for Vue 3 (SSR compatible).
 - \`@micrograph/cloudflare\`: On-demand R2 and S3-compatible image resizer Worker with edge caching, \`format=auto\`, width clamping, rate limiting, and signed URLs.
-- \`@micrograph/server-node\`: Image server for Node 22+ (\`npx @micrograph/server-node --root images --public\`, or \`createImageServer()\` in an app). Resizes from a folder, S3 or R2 by the same addresses as the Worker, with signed URLs and a disk cache. Native engine on Linux x64 and ARM64 with glibc, WebAssembly elsewhere.
+- \`@micrograph/server-node\`: Image server for Node 24+ (\`npx @micrograph/server-node --root images --public\`, or \`createImageServer()\` in an app). Resizes from a folder, S3 or R2 by the same addresses as the Worker, with signed URLs and a disk cache. Native engine on Linux x64 and ARM64 with glibc, WebAssembly elsewhere.
 
 ${sections}
 `;

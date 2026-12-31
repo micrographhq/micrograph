@@ -21,7 +21,7 @@
     }
   },
   "files": ["index.mjs", "images.mjs", "index.d.mts", "client.d.ts"],
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=24" },
   "dependencies": {
     "@micrograph/core": "^0.7.0"
   },
