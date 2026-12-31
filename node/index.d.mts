@@ -25,6 +25,7 @@ export interface Pool {
   thumbnail(input: ImageInput, options?: ThumbnailOptions): Promise<Uint8Array>;
   /** Finishes the images already passed in, then stops the threads. */
   close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
 }
 /** Resizes an image on a pool shared by the whole process, with a thread for each core. */
 export function thumbnail(input: ImageInput, options?: ThumbnailOptions): Promise<Uint8Array>;

@@ -270,3 +270,13 @@ test('no Wasm function is too large to compile cheaply', () => {
   }
   assert.ok(largest > 0 && largest < 80_000, String(largest));
 });
+
+test('a pool closes automatically with await using', async () => {
+  let leaked;
+  {
+    await using pool = createPool({ threads: 1 });
+    leaked = pool;
+    assert.deepEqual(await pool.thumbnail(images[0], { size: 40 }), engine.thumbnail(images[0], { size: 40 }));
+  }
+  await assert.rejects(leaked.thumbnail(images[0], { size: 40 }), /closed/);
+});
