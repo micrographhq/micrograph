@@ -161,6 +161,8 @@ The native engine needs glibc 2.34 or later, as in Debian 12, Ubuntu 22.04 and A
 | s3.pathStyle | `--s3-path-style` | Puts the bucket's name in the path |
 | s3.credentials | | `{ accessKeyId, secretAccessKey }`. Default the AWS settings of the machine |
 | signingKey | `SIGNING_KEY` | At least 32 bytes. Only addresses signed with it work |
+| private | API only | Require [expiring private links](#expiring-private-links) |
+| maxUrlLifetime | API only | Longest accepted signed lifetime, for example `48h` |
 | public | `--public` | Lets unsigned addresses work, in place of `signingKey` |
 | cache | `--cache` | A folder for results. Off by default |
 | maxCacheBytes | `--cache-size` | How much to keep there. The command takes MB. Default 1 GiB |
@@ -178,7 +180,7 @@ The command also takes `--host`, `--port`, `--tls-cert` and `--tls-key`. It list
 | Status | Cause |
 | --- | --- |
 | 400 | An option in the address is not valid, or two don't go together |
-| 403 | The address is not signed, or was changed after signing |
+| 403 | The signature is missing or invalid, the lifetime is invalid, or the link expired |
 | 404 | No image has that name. Names are case-sensitive in a bucket |
 | 413 | The image is over 25 MiB or 100 megapixels |
 | 422 | The file is damaged, or not a JPEG, WebP, PNG or GIF |

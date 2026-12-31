@@ -124,6 +124,10 @@ export default resizer({
 | --- | --- |
 | widths | The only sizes to make. Others are rounded up to the next one, and the height of a crop follows |
 | signingKeyBinding | Name of the Worker secret that holds the key. Only addresses signed with that key work |
+| `private` | Require expiring signatures and prevent browser caching. See [private photos](#private-photos-and-expiry) |
+| `maxUrlLifetime` | Longest accepted signed lifetime, for example `48h` |
+| `management` | Dedicated R2 binding for purge and revocation state |
+| `persist` | Store signed, versioned results in the management bucket |
 | bucket | Name of the R2 binding. Default `IMAGES` |
 | s3.bucket | Name of the S3-compatible bucket, in place of `bucket` |
 | s3.region | The bucket's region, `auto` for R2. Default `AWS_REGION` |
@@ -188,7 +192,7 @@ Open its address in a browser. The response says what is wrong:
 | Status | Cause |
 | --- | --- |
 | 400 | An option in the address is not valid, or two don't go together |
-| 403 | The address is not signed, or was changed after signing |
+| 403 | The signature is missing or invalid, the lifetime is invalid, or the link expired or was revoked |
 | 404 | No image has that name in the bucket. Names are case-sensitive |
 | 405 | The request was not a GET or HEAD |
 | 413 | The image is over 25 MiB |
@@ -196,6 +200,7 @@ Open its address in a browser. The response says what is wrong:
 | 429 | The visitor reached your rate limit |
 | 500 | The storage or signing key is not set up. The message says which |
 | 502 | The storage refused or did not answer |
+| 503 | The Worker could not read management state. Check the R2 binding before retrying |
 
 ## Private photos and expiry
 
@@ -212,7 +217,18 @@ const image = signedUrls({
 const url = image({ src: 'family/photo.jpg', width: 400, version: '2' });
 ```
 
-Give the Worker the same secret. Use a dedicated, private R2 bucket for management data, separate from the read-only original store.
+Give the Worker the same secret. Use a dedicated, private R2 bucket for management data, separate from the read-only original store. For example, create the state bucket with `npx wrangler r2 bucket create my-image-state` and configure both bindings in `wrangler.jsonc`.
+
+```jsonc
+{
+  "r2_buckets": [
+    { "binding": "IMAGES", "bucket_name": "my-images" },
+    { "binding": "IMAGE_STATE", "bucket_name": "my-image-state" }
+  ]
+}
+```
+
+For S3 or Backblaze originals, keep your existing `s3` configuration in place of `bucket` and bind only `IMAGE_STATE` in R2. Deploy the Worker with expiry support before issuing timed links. Use a separate signing key for each service.
 
 ```js
 import { resizer } from '@micrograph/cloudflare';
