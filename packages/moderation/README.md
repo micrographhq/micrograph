@@ -1,6 +1,6 @@
 # @micrograph/moderation
 
-Experimental, local detection of nudity and sexual content in images.
+**Alpha.** Local detection of nudity and sexual content in images. The API, the model and its scores can change in any version.
 
 | Metric | Initial PR | Optimized |
 | :--- | ---: | ---: |

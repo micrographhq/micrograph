@@ -1,8 +1,8 @@
 {
   "name": "@micrograph/moderation",
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.0",
   "private": true,
-  "description": "Experimental check for explicit images, small enough for a browser",
+  "description": "Alpha: a check for explicit images, small enough for a browser",
   "keywords": ["image", "moderation", "nsfw", "wasm", "micrograph"],
   "license": "MIT AND Apache-2.0",
   "repository": {
