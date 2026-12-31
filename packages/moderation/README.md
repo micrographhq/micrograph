@@ -39,6 +39,23 @@ console.log(moderator.check(await readFile('upload.jpg')));
 
 Detected animations return `unsure` because only the first frame is scored. Treat errors as uncertain and enforce review on the server.
 
+## Accuracy
+
+Only ordinary images have been tested, 1,000 of them from ImageNet. This version is compared with
+[Marqo's original](https://huggingface.co/Marqo/nsfw-image-detection-384):
+
+| Metric | Original | This version |
+| :--- | ---: | ---: |
+| Model | 22.4 MB | **2.0 MB** |
+| Ordinary images scored over 0.5 | 7 | 8, of which 6 are the same |
+
+With the default limits, 970 were `clear`, 28 `unsure` and 2 `explicit`. The two versions' scores differ by 0.013 on average.
+
+Marqo says the original is right 98.56% of the time on its own 220,000 images. That figure isn't ours, and it isn't for this version.
+
+Some ordinary images will be flagged, so don't delete images or ban people on the score alone. The model looks for nudity
+and sexual content only, not violence, hate or anything illegal.
+
 ## Evaluate
 
 ```sh

@@ -170,7 +170,7 @@ Either one alone keeps the image's shape. No side goes over 2000 pixels.
 
 Add `format=webp` or `format=png` to choose the output format.
 
-It also serves [images by address](https://micrograph.dev/docs/cloudflare/) from the `micrograph-images` bucket, at
+It also serves [images by address](README.md#resizing-by-address-on-cloudflare) from the `micrograph-images` bucket, at
 `https://micrograph.dev/img/<name>`. The same addresses on workers.dev redirect there. Change `host` in
 `worker/src/handler.js` and `bucket_name` in `wrangler.jsonc` when deploying a copy.
 
