@@ -63,6 +63,6 @@ const small = engine.thumbnail(new Uint8Array(await file.arrayBuffer()), { size:
 
 ## Licence
 
-Micrograph uses the experimental [Blood](https://blood-lang.org) compiler, pinned in [workspace.blood](workspace.blood).
+Micrograph uses the experimental [Blood](https://blood-lang.org) compiler, pinned in [workspace.blood](workspace.blood). Micrograph will stay on 0.x until Blood has a stable release and Micrograph has passed its own readiness checks.
 
 Micrograph is MIT licensed; see `LICENSE`. `engine/image` is MIT licensed by Anomaly; see `LICENSE-blood` and `THIRD-PARTY-NOTICES.md`.
