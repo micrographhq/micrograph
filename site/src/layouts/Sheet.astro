@@ -36,7 +36,7 @@ const props = Astro.props;
   #field { position: absolute; z-index: -1; left: 0; top: 0; image-rendering: pixelated; }
   .cell { position: absolute; z-index: -1; aspect-ratio: 1; border-radius: 50%; }
   .cell:nth-of-type(1) { width: clamp(340px, 28vw, 440px); right: max(-48px, calc(50vw - 740px)); top: clamp(20px, 4vw, 60px); }
-  .cell:nth-of-type(2) { width: 220px; right: max(6vw, calc(50vw - 600px)); bottom: clamp(36px, 4vw, 60px); }
+  .cell:nth-of-type(2) { width: clamp(320px, 26vw, 420px); right: max(-72px, calc(50vw - 760px)); bottom: -72px; }
   @media (max-width: 1099px) {
     #sheet { padding-bottom: 260px; }
     .cell:nth-of-type(1) { width: 130px; left: 20vw; right: auto; top: -98px; }

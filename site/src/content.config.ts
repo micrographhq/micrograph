@@ -7,8 +7,9 @@ const docs = defineCollection({
     title: z.string(),
     nav: z.string(),
     description: z.string(),
-    group: z.enum(['Start', 'Integrations', 'Other languages', 'Internals']),
+    group: z.enum(['Start', 'Integrations', 'Internals']),
     order: z.number(),
+    hidden: z.boolean().optional(),
   }),
 });
 

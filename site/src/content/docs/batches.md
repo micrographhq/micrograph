@@ -8,7 +8,7 @@ order: 5
 
 ## Several sizes of one image
 
-`variants` takes a list of [options](/docs/options) and gives the results in the same order:
+`variants` takes a list of [options](/docs/options/) and gives the results in the same order:
 
 ```js
 import { variants } from '@micrograph/core/node';
@@ -54,7 +54,7 @@ One bad image stops the loop with its error. To carry on past bad images, call `
 | maxQueuedImages | How many images can wait. Default no limit. 0 accepts only what can start now |
 | maxQueuedBytes | Total size of the waiting images, in bytes. A `path` counts as nothing. Default no limit |
 | maxRetainedBytes | A thread above this many bytes after an image starts again with fresh memory. Default 160 MiB |
-| maxEstimatedBytes | Refuses an image [expected to need more memory](/docs/inspect#limit-memory) than this. Default no limit |
+| maxEstimatedBytes | Refuses an image [expected to need more memory](/docs/inspect/#limit-memory) than this. Default no limit |
 | maxRasterPixels | Refuses an image with more pixels than this if it has to be held whole. Default no limit |
 
 In a busy server, set the queue limits so that waiting images can't fill memory. When the queue is full, the call rejects with a `RangeError`, and you can answer "try again later".

@@ -6,7 +6,7 @@ group: Integrations
 order: 11.2
 ---
 
-It does what the [Cloudflare Worker](/docs/cloudflare) does, with the same addresses, on a server of your own. It needs Node 22 or later, on Linux, macOS or Windows. On most Linux servers it runs the native engine, which is [faster and takes less memory](#speed-and-memory).
+It does what the [Cloudflare Worker](/docs/cloudflare/) does, with the same addresses, on a server of your own. It needs Node 22 or later, on Linux, macOS or Windows. On most Linux servers it runs the native engine, which is [faster and takes less memory](#speed-and-memory).
 
 ## Try it
 
@@ -24,7 +24,7 @@ Then ask for any image in it, at any size:
 
 `--public` lets anyone ask for any size. Leave it out on a real site, and [use signed URLs](#signed-urls).
 
-Addresses take the same [options as the Worker](/docs/cloudflare#address-options). The [React](/docs/react) and [Vue](/docs/vue) components write them for you.
+Addresses take the same [options as the Worker](/docs/cloudflare/#address-options). The [React](/docs/react/) and [Vue](/docs/vue/) components write them for you.
 
 ## Images in a bucket
 
@@ -46,7 +46,7 @@ npx micrograph-server --s3-bucket my-images --s3-region auto \
   --s3-endpoint https://ACCOUNT_ID.r2.cloudflarestorage.com --cache cache
 ```
 
-Other stores that work like S3 do too. Some, such as MinIO, also need `--s3-path-style`.
+Other stores that work like S3 do too. Some, such as MinIO, also need `--s3-path-style`. The [Cloudflare Worker](/docs/cloudflare/#amazon-s3-and-other-s3-compatible-buckets) supports the same S3 settings.
 
 ## Signed URLs
 
@@ -70,7 +70,7 @@ const url = image({ src: 'holiday/beach.jpg', width: 800, format: 'webp' });
 const html = `<img src="${url.replaceAll('&', '&amp;')}" alt="A beach">`;
 ```
 
-For several sizes of each image, give it to `createImage` in [React](/docs/react) or [Vue](/docs/vue), or to [`createMicrograph`](/docs/responsive), as `provider`:
+For several sizes of each image, give it to `createImage` in [React](/docs/react/) or [Vue](/docs/vue/), or to [`createMicrograph`](/docs/responsive/), as `provider`:
 
 ```js
 import { createImage } from '@micrograph/react';

@@ -31,7 +31,7 @@ const [small, large, hash] = await variants(image, [{ size: 400 }, { size: 800 }
 
 ## Show it in a page
 
-The [React](/docs/react) and [Vue](/docs/vue) components show a BlurHash's average colour by default, or the full blurred image when you pass `decodeBlurhash` to `createImage`. The [Vite plugin](/docs/vite) generates BlurHashes automatically for imported images.
+The [React](/docs/react/) and [Vue](/docs/vue/) components show a BlurHash's average colour by default, or the full blurred image when you pass `decodeBlurhash` to `createImage`. The [Vite plugin](/docs/vite/) generates BlurHashes automatically for imported images.
 
 Elsewhere, turn a BlurHash into a data URL with `decodeBlurhash` (0.6 KB):
 

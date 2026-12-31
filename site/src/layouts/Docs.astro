@@ -14,13 +14,13 @@ const { title, description, currentPath, headings } = Astro.props;
 const sections = headings.filter((heading) => heading.depth === 2);
 const allDocs = (await getCollection('docs')).sort((a, b) => a.data.order - b.data.order);
 
-const groupNames = ['Start', 'Integrations', 'Other languages', 'Internals'] as const;
+const groupNames = ['Start', 'Integrations', 'Internals'] as const;
 const docPath = (id: string) => (id === 'install' ? '/docs' : `/docs/${id}`);
 
 const groups = groupNames.map((name) => ({
   name,
   items: allDocs
-    .filter((entry) => entry.data.group === name)
+    .filter((entry) => !entry.data.hidden && entry.data.group === name)
     .map((entry) => ({
       path: docPath(entry.id),
       nav: entry.data.nav,
@@ -169,6 +169,13 @@ const jsonLd = [
     for (const table of document.querySelectorAll('.content table')) {
       if ([...table.querySelectorAll('tbody td:first-child')].some((cell) => cell.textContent.length > 16)) table.className = 'long';
     }
+    // Show the sticky "On this page" subnav once the visitor scrolls past the header.
+    const header = document.querySelector('.doc-header'), sectionsNav = document.querySelector('.sections');
+    if (header && sectionsNav) {
+      new IntersectionObserver(([entry]) => {
+        sectionsNav.classList.toggle('visible', !entry.isIntersecting);
+      }, { threshold: 0 }).observe(header);
+    }
     // On a short window, keep the current page in sight in the list.
     const list = document.querySelector('.toc'), current = list.querySelector('[aria-current]');
     if (current && current.offsetTop + current.offsetHeight > list.clientHeight) list.scrollTop = current.offsetTop - list.clientHeight / 2;
@@ -272,15 +279,42 @@ const jsonLd = [
   .doc-header { margin-bottom: 32px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
   #sheet.live .doc-header { border-bottom-color: transparent; }
   .doc-header h1 { margin: 0 0 14px; font: clamp(28px, 3.6vw, 40px)/1.15 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
-  .doc-header p.lead { margin: 0; color: var(--soft); font-size: clamp(18px, 1.6vw, 21px); line-height: 1.55; text-wrap: balance; }
+  .doc-header p.lead { margin: 0; color: var(--soft); font-size: clamp(18px, 1.6vw, 21px); line-height: 1.55; text-wrap: pretty; }
   .content h2 { margin: 48px 0 14px; font: clamp(28px, 2.8vw, 32px)/1.2 var(--display); letter-spacing: -0.01em; }
   :is(.doc-header, .sections) + h2 { margin-top: 0; }
-  .sections { display: flex; flex-wrap: wrap; gap: 0 24px; margin: -12px 0 28px; font: 15px/1.4 var(--display); }
-  .sections span { padding: 10px 0; color: var(--muted); }
-  .content .sections a { padding: 10px 0; color: var(--soft); text-decoration: none; }
+  .sections {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 20px;
+    max-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+    background: rgba(9, 9, 9, 0.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid transparent;
+    font: 14px/1.4 var(--display);
+    transition: opacity 160ms ease, max-height 160ms ease;
+  }
+  .sections.visible {
+    max-height: 120px;
+    margin: 0 -8px 20px;
+    padding: 6px 8px;
+    opacity: 1;
+    pointer-events: auto;
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+  }
+  .sections span { padding: 6px 0; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .content .sections a { padding: 6px 0; color: var(--soft); text-decoration: none; }
   .content .sections a:hover { color: var(--ink); }
   .content h3 { margin: 32px 0 10px; font: 22px/1.3 var(--display); color: var(--ink); }
-  .content :is(h2, h3)[id] { scroll-margin-top: 32px; }
+  .content :is(h2, h3)[id] { scroll-margin-top: 68px; }
   .content a.anchor {
     margin-left: 10px;
     color: var(--muted);
@@ -355,7 +389,10 @@ const jsonLd = [
     margin: 0;
     padding: 18px 20px 38px;
     overflow-x: auto;
-    font: 15px/1.65 "Geist Mono Highlight", ui-monospace, Menlo, Consolas, monospace;
+    /* Not the font shorthand: the build moves it below the next lines, and it resets them. */
+    font-family: "Geist Mono Highlight", ui-monospace, Menlo, Consolas, monospace;
+    font-size: 15px;
+    line-height: 1.65;
     font-palette: dark;
     font-variation-settings: "THME" 1, "DPTH" 100;
     font-synthesis: none;

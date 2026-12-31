@@ -32,7 +32,7 @@ import hero from './hero.jpg?micrograph';
 <Image src={hero} alt="Mountains" />
 ```
 
-It works the same way with [Vue](/docs/vue), and with `getImageProps` from [@micrograph/core/responsive](/docs/responsive). It also works in the development server.
+It works the same way with [Vue](/docs/vue/), and with `getImageProps` from [@micrograph/core/responsive](/docs/responsive/). It also works in the development server.
 
 The import is an object that describes the image and its copies:
 
@@ -49,7 +49,7 @@ The import is an object that describes the image and its copies:
 }
 ```
 
-Images are turned upright and never enlarged. An animated image gives its first frame. One with transparency gets no BlurHash, which would show through it.
+Images are turned upright and never enlarged at build time (use `@micrograph/core` with `enlarge: true` if you need upscaling). An animated image gives its first frame. One with transparency gets no BlurHash, which would show through it.
 
 ## Settings
 

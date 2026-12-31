@@ -3,6 +3,7 @@ import { readBody } from '../../packages/cloudflare/body.mjs';
 import { readOptions } from '../../responsive/address.mjs';
 import { createImages } from '../../packages/cloudflare/images.mjs';
 import { createResizer } from '../../packages/cloudflare/resizer.mjs';
+import { createAlphabet } from './alphabet.js';
 import { examples, page, stored } from './page.js';
 
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -40,7 +41,8 @@ async function fromBucket(name, request, env, ctx, diagnostics = {}) {
   return bytes;
 }
 
-export function createHandler(wasm) {
+export function createHandler(wasm, cells) {
+  const alphabet = createAlphabet(cells);
   const resize = createResizer(load, wasm);
   const images = createImages(resize, { host: 'micrograph.dev', entrypoint: 'Images' });
   return { fetch, images: images.cached };
@@ -73,15 +75,16 @@ export function createHandler(wasm) {
   // The key is not needed while OPEN_FOR_TESTING is 'yes' in wrangler.jsonc.
   // GET / serves a page for trying it from a browser, with static previews built by prepare.mjs.
   // Static Astro pages (/compare, /docs/*, /sitemap-index.xml, /robots.txt, /llms.txt) are served from ASSETS.
+  // GET /alphabet is one of those too, with a preview for its ?text=. GET /alphabet.png is the image in that preview.
   // Any other GET is answered with site/src/pages/404.astro.
   // GET /img/<name> resizes an image from the IMAGES bucket, see packages/cloudflare/images.mjs.
   async function answer(request, env, ctx) {
     const { pathname, searchParams } = new URL(request.url);
     // Docs pages that have moved. The first version of a package on npm links to /docs/core.
     const reading = request.method === 'GET' || request.method === 'HEAD';
-    const [, moved, end] = reading && /^\/docs\/(core|heic|rust|go)(\.md|\/?)$/.exec(pathname) || [];
+    const [, moved, end] = reading && /^\/docs\/(core|heic|rust|go|other-languages)(\.md|\/?)$/.exec(pathname) || [];
     if (moved) {
-      const destination = { core: 'responsive', heic: 'heic-raw', rust: 'other-languages', go: 'other-languages' };
+      const destination = { core: 'responsive', heic: 'heic-raw', rust: 'cli', go: 'cli', 'other-languages': 'cli' };
       return Response.redirect(new URL(`/docs/${destination[moved]}${end || '/'}`, request.url), 301);
     }
     if (reading && /^(\/docs)?\/install\/?$/.test(pathname)) return Response.redirect(new URL('/docs', request.url), 301);
@@ -96,6 +99,8 @@ export function createHandler(wasm) {
         },
       });
     }
+    if (reading && /^\/alphabet\/?$/.test(pathname)) return alphabet.page(request, env);
+    if (reading && pathname === '/alphabet.png') return alphabet.image(request, env);
     if (reading && pathname.startsWith('/img/')) {
       const response = await images.fetch(request, env, ctx);
       // Recheck the edge on each demo run without changing the shared variant or browser caching for regular URLs.

@@ -7,6 +7,7 @@ import { load } from '@micrograph/core';
 import { createImages } from '../images.mjs';
 import { readOptions } from '@micrograph/core/internal/address';
 import { createResizer } from '../resizer.mjs';
+import { s3Storage } from '../storage.mjs';
 import { signedUrls } from '@micrograph/core/sign';
 
 const root = new URL('../../../', import.meta.url);
@@ -29,7 +30,7 @@ function deploy(options, bindings) {
   const worker = createImages(async (input, options, operation) => {
     if (!operation) resizes.push(options);
     return resize(input, options, operation);
-  }, options);
+  }, options, options?.s3 === undefined ? undefined : s3Storage(options.s3));
   const env = { IMAGES: { get: async name => files[name] && { size: files[name].length, body: new Blob([files[name]]).stream() } }, ...bindings };
   const get = (address, headers) => worker.fetch(new Request(new URL(address, 'https://images.example.com'), { headers }), env, { waitUntil() {} });
   return { get, resizes, cached };
@@ -194,6 +195,14 @@ test('resizer() looks for the IMAGES and IMAGE_LIMITER bindings', async (t) => {
   assert.equal((await get(resizer(), { IMAGES: store })).status, 200);
   assert.equal((await get(resizer(), { IMAGES: store, IMAGE_LIMITER: full })).status, 429);
   assert.equal((await get(resizer({ bucket: 'MINE' }), { MINE: store })).status, 200);
+  t.mock.method(globalThis, 'fetch', async request => {
+    assert.match(request.url, /^https:\/\/images\.s3\.us-east-1\.amazonaws\.com\/a\.jpg/);
+    return new Response(body, { headers: { 'content-length': String(body.length) } });
+  });
+  const remote = resizer({ s3: { bucket: 'images', region: 'us-east-1' } });
+  const answer = await get(remote, { AWS_ACCESS_KEY_ID: 'id', AWS_SECRET_ACCESS_KEY: 'secret' });
+  assert.equal(answer.status, 200);
+  assert.equal((await info(answer)).width, 80);
 });
 
 test('an entrypoint shares results through the cache in front of it', async () => {
@@ -260,4 +269,62 @@ test('originals are read once per version, without making results last longer', 
   assert.equal(reads.length, 2);
   const cached = await get('/img/cover.jpg?width=80');
   assert.equal(cached.headers.get('x-original-cache'), null);
+});
+
+test('S3 uses signed GETs, the same image addresses and cache, and Worker credentials', async t => {
+  const requests = [];
+  const file = files["it's/a+b & c.jpg"];
+  t.mock.method(globalThis, 'fetch', async request => {
+    requests.push(request);
+    const name = decodeURIComponent(new URL(request.url).pathname);
+    if (name.endsWith('/large.jpg')) return new Response('', { headers: { 'content-length': String(25 * 2 ** 20 + 1) } });
+    if (name.endsWith('/cut.jpg')) return new Response(file.subarray(0, 10), { headers: { 'content-length': String(file.length) } });
+    if (name.endsWith('/denied.jpg')) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
+    if (name !== "/images/originals/it's/a+b & c.jpg") return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
+    return new Response(file, { headers: { 'content-length': String(file.length) } });
+  });
+  const s3 = { bucket: 'images', endpoint: 'https://storage.example.com', prefix: 'originals', pathStyle: true };
+  const bindings = { AWS_ACCESS_KEY_ID: 'id', AWS_SECRET_ACCESS_KEY: 'secret', AWS_SESSION_TOKEN: 'token', AWS_REGION: 'auto', SIGNING_KEY: 'a key', IMAGES: undefined };
+  const { get, cached } = deploy({ s3, signingKeyBinding: 'SIGNING_KEY' }, bindings);
+  const sign = signedUrls({ endpoint: 'https://images.example.com/img', signingKey: 'a key' });
+  const src = "it's/a+b & c.jpg";
+  const url = sign({ src, width: 80, format: 'webp' });
+  const first = await get(url);
+  assert.equal(first.status, 200);
+  assert.equal((await info(first)).format, 'webp');
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].headers.get('authorization'), /^AWS4-HMAC-SHA256 Credential=id\/\d{8}\/auto\/s3\/aws4_request,/);
+  assert.equal(requests[0].headers.get('x-amz-security-token'), 'token');
+  assert.equal(requests[0].redirect, 'manual');
+  assert.equal(requests[0].cache, 'no-store');
+  assert.equal((await get(url)).headers.get('x-result-cache'), 'HIT');
+  assert.equal((await get(sign({ src, width: 90 }))).headers.get('x-original-cache'), 'HIT');
+  assert.equal(requests.length, 1);
+  assert.equal((await get(sign({ src, width: 90, version: 2 }))).status, 200);
+  assert.equal(requests.length, 2);
+  assert.equal((await get(url.replace(/&s=.*/, ''))).status, 403);
+  const unsigned = createImages(() => assert.fail('No invalid path should be resized'), { s3 }, s3Storage(s3));
+  const malicious = new Request('https://images.example.com/img/a%2F..%2F..%2Fsecret.jpg?width=80');
+  assert.equal((await unsigned.fetch(malicious, bindings, { waitUntil() {} })).status, 404);
+  assert.equal(requests.length, 2);
+  const otherS3 = { ...s3, prefix: 'different' };
+  const other = createImages(() => assert.fail('The other bucket has no image'), { s3: otherS3 }, s3Storage(otherS3));
+  assert.equal((await other.fetch(new Request(url), bindings, { waitUntil() {} })).status, 404);
+  assert.equal(requests.length, 3);
+  for (const [src, status] of [['missing.jpg', 404], ['large.jpg', 413], ['denied.jpg', 502], ['cut.jpg', 502]]) {
+    const response = await get(sign({ src, width: 80 }));
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+  assert.equal(cached.size, 5); // three resized variants and two versions of the original
+  assert.throws(() => deploy({ bucket: 'IMAGES', s3 }), /either bucket or s3/);
+  assert.equal((await deploy({ s3 }, { ...bindings, AWS_SECRET_ACCESS_KEY: undefined }).get('/img/a.jpg')).status, 500);
+  assert.equal((await deploy({ s3 }, { ...bindings, AWS_REGION: undefined }).get('/img/a.jpg')).status, 500);
+});
+
+test('maxAge 0 bypasses the caches including versioned addresses', async () => {
+  const { get, resizes, cached } = deploy({ maxAge: 0 });
+  for (let i = 0; i < 2; i++) assert.equal((await get('/img/cover.jpg?width=80&v=1')).headers.get('cache-control'), 'no-store');
+  assert.equal(resizes.length, 2);
+  assert.equal(cached.size, 0);
 });

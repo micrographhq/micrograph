@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { acceptsWebp, checkWidths, readOptions, variantKey } from '@micrograph/core/internal/address';
+import { acceptsWebp, checkWidths, readOptions, validImageName, variantKey } from '@micrograph/core/internal/address';
 import { openCache } from './cache.mjs';
 import { openEngine, TOO_LARGE } from './engine.mjs';
 import { bucket, folder } from './storage.mjs';
@@ -112,7 +112,7 @@ export async function createImageServer({
     } catch {
       throw new Refusal(400, 'Bad image name');
     }
-    if (/[\\\0]/.test(name) || name.split('/').some(part => !part || part === '.' || part === '..')) throw new Refusal(404, 'No such image');
+    if (!validImageName(name)) throw new Refusal(404, 'No such image');
     const query = new URLSearchParams(rest.join('?'));
     const options = readOptions(query, { widths, auto: true });
     if (!options) throw new Refusal(400, 'Bad size, dpr, quality, format, fit or position');

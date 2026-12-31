@@ -38,7 +38,7 @@ async function processUpload(bytes) {
 
 The preview keeps the original proportions and fits within 1600 × 1600 pixels. The thumbnail uses a smart crop. Both results are WebP bytes ready for your app to store.
 
-[Inspect](/docs/inspect) reads the headers. You can also check `format` there if you accept only certain image types. Decoding can still fail, so handle errors from both calls:
+[Inspect](/docs/inspect/) reads the headers. You can also check `format` there if you accept only certain image types. Decoding can still fail, so handle errors from both calls:
 
 | Error | What to tell the visitor |
 | --- | --- |
@@ -47,15 +47,15 @@ The preview keeps the original proportions and fits within 1600 × 1600 pixels. 
 | Error: unsupported image | Use a JPEG, WebP, PNG or GIF |
 | Error: malformed image | The file is damaged |
 
-The [API reference](/docs/api#errors) lists the rest.
+The [API reference](/docs/api/#errors) lists the rest.
 
-Adjust the [pool settings](/docs/batches#pool-settings) to suit your server. Uploads are refused once 32 images or 64 MiB are waiting, whichever comes first. With 4 MB images, that is about 16. The 128 MiB estimate applies to each resize. Total memory use also depends on concurrent work, queued files and results. Call `await pool.close()` when your app shuts down.
+Adjust the [pool settings](/docs/batches/#pool-settings) to suit your server. Uploads are refused once 32 images or 64 MiB are waiting, whichever comes first. With 4 MB images, that is about 16. The 128 MiB estimate applies to each resize. Total memory use also depends on concurrent work, queued files and results. Call `await pool.close()` when your app shuts down.
 
 ## Upload recommendations
 
 - Check who can upload and limit incoming bytes as they arrive, before buffering the whole file.
-- To reduce transfer time, [resize in the browser](/docs#browser) first. Keep server-side checks in place.
-- Convert HEIC images from iPhones [in the browser](/docs/heic-raw#shrink-an-upload), because Node can't read them. RAW images can be [turned into JPEGs](/docs/heic-raw#raw) in Node.
+- To reduce transfer time, [resize in the browser](/docs/#browser) first. Keep server-side checks in place.
+- Convert HEIC images from iPhones [in the browser](/docs/heic-raw/#shrink-an-upload), because Node can't read them. RAW images can be [turned into JPEGs](/docs/heic-raw/#raw) in Node.
 - Choose storage names in your app. Never use an uploaded filename as a filesystem path.
 - If you only need the resized images, store those and discard the original. The WebP copies omit the original’s EXIF metadata, including GPS coordinates.
-- To make other sizes later, when a page asks for them, use the [Node.js image server](/docs/server-node).
+- To make other sizes later, when a page asks for them, use the [Node.js image server](/docs/server-node/).

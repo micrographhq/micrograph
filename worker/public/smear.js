@@ -1,6 +1,6 @@
 // Two blood cells in the empty corners of the pages behind the resizer, drawn by the same engine/cells as the front page's.
 // They stay where they are and turn slowly until they are dragged, then spin on and slow down. Light near the mouse glows.
-import { CELL, FRAME, MEMBRANE, PIXEL, allocate, calm, cover, field, paint, start, wasm } from './field.js';
+import { CELL, FRAME, MEMBRANE, PIXEL, allocate, calm, cover, field, paint, start, wasm, yields } from './field.js';
 import { DROPLET, PART, STRAND, control, follow, here, menu, wormMenu, write } from './parts.js';
 
 const homes = [...document.querySelectorAll('.cell')]; // which the stylesheet puts clear of the text
@@ -8,7 +8,6 @@ const homes = [...document.querySelectorAll('.cell')]; // which the stylesheet p
 const members = [
   here,
   ...[...field.querySelectorAll('.copy')].map((el) => ({ el, kind: DROPLET })),
-  ...[...field.querySelectorAll('.callout')].map((el) => ({ el, kind: DROPLET, thin: true })),
   ...[...field.querySelectorAll('.quiet, .doc-header, .organic-rule')].map((el) => ({ el, kind: STRAND })),
   ...[...field.querySelectorAll('.charts thead')].map((el) => ({ el, kind: STRAND, thin: true })),
   ...[...field.querySelectorAll('.tabs')].map((tabs) => ({ get el() { return tabs.querySelector(':checked').parentElement; }, kind: STRAND })),
@@ -16,8 +15,8 @@ const members = [
 const FAR = 1e5; // where the membrane goes, as this page has none
 const mouse = { x: 0, y: 0, present: false }; // in the window
 const glow = { x: 0, y: 0 }; // follows the mouse, in CSS pixels from the field's corner
-const axes = [[.4, -.3, .87], [-.5, -.6, .62]]; // which way each cell's flat side looks: right, down and out of the page
-const spins = [[34, 14], [-26, 20]]; // how fast each cell's near side goes right and down, in CSS pixels a second
+const axes = homes.map((_, i) => i % 2 ? [-.5, -.6, .62] : [.4, -.3, .87]); // which way each cell's flat side looks: right, down and out of the page
+const spins = homes.map((_, i) => i % 2 ? [-26, 20] : [34, 14]); // how fast each cell's near side goes right and down, in CSS pixels a second
 const seen = homes.map(() => false); // whether each one is on the screen
 let held = -1, heldAt = 0;
 let parts, cells, world, membrane, width = 0, height = 0, frame = 0, last = 0, elapsed = 0;
@@ -148,7 +147,7 @@ function update() {
 
 // Which cell is under the mouse, or -1.
 function pick(e) {
-  if (!width || e.target.closest?.('a, button, label, pre')) return -1;
+  if (!width || e.target.closest?.('a, button, input, label, pre')) return -1;
   const { x, y } = place(e);
   return homes.findIndex((_, i) => { const [cx, cy, r] = home(i); return Math.hypot(x - cx, y - cy) < r; });
 }
@@ -167,7 +166,7 @@ addEventListener('pointermove', (e) => {
   wake();
 }, { passive: true });
 field.addEventListener('pointerdown', (e) => {
-  if (e.button || !e.isPrimary) return;
+  if (e.button || !e.isPrimary || yields(e.pointerType)) return;
   held = pick(e);
   if (held < 0) return;
   thrown[held] = true;
@@ -185,7 +184,7 @@ for (const type of ['pointerup', 'pointercancel']) field.addEventListener(type, 
 field.addEventListener('mousedown', (e) => { if (held >= 0) e.preventDefault(); }); // no text selection while dragging
 // A finger on a cell turns it. Anywhere else it scrolls the page as usual.
 field.addEventListener('touchstart', (e) => {
-  if (e.touches.length === 1 && pick(e.touches[0]) >= 0) e.preventDefault();
+  if (e.touches.length === 1 && !yields('touch') && pick(e.touches[0]) >= 0) e.preventDefault();
 }, { passive: false });
 document.documentElement.addEventListener('pointerleave', () => { mouse.present = false; wake(); });
 for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'focusin', 'focusout', 'scroll']) addEventListener(type, wake, { passive: true });

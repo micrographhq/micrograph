@@ -1,6 +1,6 @@
 {
   "name": "@micrograph/core",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Fast, low-memory JPEG, WebP and PNG thumbnails from JPEG, WebP, PNG and GIF as one WebAssembly file, written in Blood",
   "keywords": ["image", "resize", "thumbnail", "jpeg", "webp", "png", "gif", "wasm", "webassembly", "cloudflare-workers", "responsive-images", "srcset", "blurhash", "raw", "heic"],
   "license": "MIT",
@@ -44,6 +44,10 @@
     },
     "./internal": "./micrograph.mjs",
     "./internal/address": "./responsive/address.mjs",
+    "./internal/s3": {
+      "types": "./server/s3.d.mts",
+      "default": "./server/s3.mjs"
+    },
     "./micrograph.wasm": "./micrograph.wasm"
   },
   "files": [
@@ -53,6 +57,7 @@
     "micrograph.wasm",
     "node",
     "responsive",
+    "server",
     "raw",
     "heic",
     "LICENSE",

@@ -27,7 +27,7 @@ const jsonLd = {
   <div class="charts" set:html={charts} />
   <h2>How these benchmarks were measured</h2>
   <p>Sharp is the industry standard for general-purpose Node image processing; these charts only measure resizing. Recorded on 28 December 2026 on a 4-core Intel Xeon Linux server (2.8 GHz, Node 22, Sharp 0.35.6) across 50 camera JPEGs (6 to 24 MP from <a href="https://github.com/drewnoakes/metadata-extractor-images">metadata-extractor-images</a>, listed in <a href="/benchmark-corpus.json">the corpus manifest</a>), one thread per image with caches disabled. Single-photo tests use the 24 MP <a href="/examples/glasses.jpg">glasses demo JPEG</a>.</p>
-  <p class="note">For matched-quality charts, each image was tuned offline within 0.25 points of Sharp at quality 80 using our own SSIMULACRA2 implementation. Memory is average peak process RSS growth in fresh Node processes (for all 50 images in one process: 32 MiB native, 74 MiB Wasm, 254 MiB Sharp with MozJPEG, or 216 MiB with jemalloc).</p>
+  <p class="note">For matched-quality charts, each image was tuned offline within 0.25 points of Sharp at quality 80 using our <a href="https://github.com/micrographhq/micrograph/blob/main/bench/ssimulacra2.mjs">SSIMULACRA2 implementation</a>. Memory is average peak process RSS growth in fresh Node processes (for all 50 images in one process: 32 MiB native, 74 MiB Wasm, 254 MiB Sharp with MozJPEG, or 216 MiB with jemalloc).</p>
   <p class="note">The 5,000-image server test ran on 29 December 2026 on a 2.1 GHz Intel Xeon limited to 2 CPUs and 2 GB (crops of the 50 photos: 72% JPEG, 15% WebP, 12% PNG, 2% GIF at quality 80; Micrograph reads via <a href="/docs/batches">{'{ path }'}</a>). With jemalloc, Sharp’s peak memory drops to 242 MiB against 231 MiB for Wasm.</p>
   <p class="note">Micrograph’s engine is written in <a href="https://blood-lang.org">Blood</a>, which is pre-alpha. Expect the internals to evolve, while our JavaScript and package APIs stay as consistent as possible.</p>
   <script is:inline type="module" src="/timeline.js"></script>
@@ -41,15 +41,40 @@ const jsonLd = {
     position: relative;
     isolation: isolate;
     width: fit-content;
-    margin-top: 22px;
-    padding: 10px 26px;
-    border-radius: 999px;
+    margin-top: 20px;
+    padding: 9px 18px;
+    background-color: var(--accent);
+    background-image:
+      linear-gradient(90deg, #090909 0 3px, transparent 3px),
+      linear-gradient(90deg, #090909 0 3px, transparent 3px),
+      linear-gradient(90deg, #5c0c18 0 3px, transparent 3px);
+    background-size: 42px 3px, 54px 3px, 33px 3px;
+    background-position: 6px 3px, 21px calc(100% - 3px), 12px 6px;
+    background-repeat: repeat-x;
+    color: white;
     font: 15px/1.4 var(--display);
-    color: var(--ink);
     text-wrap: balance;
-    background: none;
+    image-rendering: pixelated;
   }
-  #sheet p.callout strong { color: var(--accent-hover); font-weight: 400; }
+  #sheet p.callout::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(90deg, #090909 0 3px, transparent 3px),
+      linear-gradient(90deg, #090909 0 3px, transparent 3px),
+      linear-gradient(90deg, #090909 0 3px, transparent 3px),
+      linear-gradient(90deg, #5c0c18 0 3px, transparent 3px);
+    background-size: 18px 3px, 24px 3px, 21px 3px, 15px 3px;
+    background-position: 0 0, 9px 6px, 3px calc(100% - 6px), 12px calc(100% - 3px);
+    background-repeat: repeat-x;
+    opacity: 0;
+    transition: opacity 120ms steps(2);
+  }
+  #sheet p.callout:hover::after { opacity: 1; }
+  #sheet p.callout strong { color: inherit; font-weight: 400; }
   .charts { margin: clamp(56px, 6vw, 88px) 0 clamp(56px, 6vw, 80px); font-family: var(--display); }
   .charts section + section { margin-top: clamp(88px, 9vw, 136px); }
   #sheet p.lead { text-wrap: balance; }

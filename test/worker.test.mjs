@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { createImages } from '../packages/cloudflare/images.mjs';
 import { createHandler } from '../worker/src/handler.js';
 import { png } from './png.mjs';
+import { load } from '../index.mjs';
 
-const worker = createHandler(new WebAssembly.Module(readFileSync('micrograph.wasm')));
+const worker = createHandler(new WebAssembly.Module(readFileSync('micrograph.wasm')), new WebAssembly.Module(readFileSync('worker/public/cells.wasm')));
 const body = readFileSync('test/fixtures/wide.jpg');
 const open = { OPEN_FOR_TESTING: 'yes' };
 function post(params, env = open, input = body, headers = {}) {
@@ -34,7 +35,7 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
   assert.equal(moved.headers.get('location'), 'https://example.test/docs');
   const core = await worker.fetch(new Request('https://example.test/docs/core/#options'), {});
   assert.equal(core.headers.get('location'), 'https://example.test/docs/responsive/');
-  for (const [from, to] of [['heic', 'heic-raw'], ['rust', 'other-languages'], ['go', 'other-languages']]) {
+  for (const [from, to] of [['heic', 'heic-raw'], ['rust', 'cli'], ['go', 'cli'], ['other-languages', 'cli']]) {
     for (const suffix of ['', '/', '.md']) {
       const response = await worker.fetch(new Request('https://example.test/docs/' + from + suffix), {});
       assert.equal(response.status, 301);
@@ -63,9 +64,8 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
   for (const [file, expected] of [
     ['worker/public/docs/index.html', /<meta name="description"/],
     ['worker/public/docs/index.html', /application\/ld\+json/],
+    ['worker/public/docs/index.html', /href="\/docs\/uploads\/">\s*Processing uploads/],
     ['worker/public/docs/index.html', /type="text\/markdown" href="\/docs\/install\.md"/],
-    ['worker/public/docs/other-languages/index.html', /Wasmtime/],
-    ['worker/public/docs/other-languages.md', /wazero/],
     ['worker/public/docs/react/index.html', /@micrograph\/react/],
     ['worker/public/docs/vue/index.html', /@micrograph\/vue/],
     ['worker/public/docs/vite/index.html', /@micrograph\/vite/],
@@ -82,8 +82,13 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
     ['worker/public/compare/index.html', /benchmark-corpus\.json/],
     ['worker/public/compare/index.html', /<polyline class="native" points="0,/],
     ['worker/public/quality/index.html', /<meta name="robots" content="noindex, nofollow">/],
+    ['worker/public/alphabet/index.html', /<meta name="robots" content="noindex, nofollow">/],
     ['worker/public/llms.txt', /# Micrograph/],
+    ['worker/public/llms.txt', /https:\/\/github\.com\/micrographhq\/micrograph/],
+    ['worker/public/docs/index.html', /href="https:\/\/github\.com\/micrographhq\/micrograph"/],
     ['worker/public/llms-full.txt', /@micrograph\/vite/],
+    ['worker/public/llms.txt', /\/docs\/uploads/],
+    ['worker/public/llms-full.txt', /# Processing uploads/],
     ['worker/public/docs.md', /npm install @micrograph\/core/],
     ['worker/public/docs/vue.md', /import \{ Image \} from '@micrograph\/vue'/],
     ['worker/public/sitemap-index.xml', /sitemap-0\.xml/],
@@ -93,7 +98,7 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
     assert.match(readFileSync(file, 'utf8'), expected, file);
   }
   // Hidden for now.
-  for (const file of ['sitemap-0.xml', 'llms.txt', 'llms-full.txt', 'compare/index.html']) assert.doesNotMatch(readFileSync(`worker/public/${file}`, 'utf8'), /\/quality\//, file);
+  for (const file of ['sitemap-0.xml', 'llms.txt', 'llms-full.txt', 'compare/index.html']) assert.doesNotMatch(readFileSync(`worker/public/${file}`, 'utf8'), /\/(quality|alphabet)\//, file);
 });
 
 test('every link in the docs leads to a page and a heading that exist', () => {
@@ -117,6 +122,39 @@ test('an address with no page gets the not found page, and the root still takes 
   }
   assert.equal((await worker.fetch(new Request('https://example.test/', { method: 'HEAD' }), env)).status, 200);
   assert.equal((await worker.fetch(new Request('https://example.test/', { method: 'PUT' }), open)).status, 405);
+});
+
+test('a link to /alphabet has a preview of its text', async () => {
+  const html = readFileSync('worker/public/alphabet/index.html', 'utf8');
+  const env = { ASSETS: { fetch: async (request) => new URL(request.url).pathname === '/alphabet/' ? new Response(html, { headers: { etag: '"file"' } }) : new Response('', { status: 404 }) } };
+  const ask = (path) => worker.fetch(new Request('https://example.test' + path), env);
+  const tag = (html, name) => new RegExp(`<meta (?:property|name)="${name}" content="([^"]*)"`).exec(html)[1];
+
+  for (const path of ['/alphabet?text=zo%C3%AB+%26+bob', '/alphabet/?text=zo%C3%AB+%26+bob']) {
+    const response = await ask(path), page = await response.text();
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('etag'), null);
+    assert.equal(tag(page, 'og:title'), 'ZOE &amp; BOB');
+    assert.equal(tag(page, 'og:url'), 'https://example.test/alphabet?text=ZOE+%26+BOB');
+    for (const name of ['og:image', 'twitter:image']) assert.equal(tag(page, name), 'https://example.test/alphabet.png?text=ZOE+%26+BOB');
+  }
+  const plain = await (await ask('/alphabet')).text();
+  assert.equal(tag(plain, 'og:title'), 'Alphabet');
+  assert.equal(tag(plain, 'og:image'), 'https://example.test/alphabet.png');
+  const odd = await (await ask('/alphabet?text=' + encodeURIComponent('"><script>x</script>$&'))).text();
+  assert.equal(odd.match(/<script/g).length, html.match(/<script/g).length);
+
+  const { inspect, thumbnail } = await load(readFileSync('micrograph.wasm'));
+  const sizes = [];
+  for (const path of ['/alphabet.png', '/alphabet.png?text=james', '/alphabet.png?text=JAMES!', '/alphabet.png?text=' + 'OK'.repeat(40)]) {
+    const response = await ask(path), image = new Uint8Array(await response.arrayBuffer());
+    assert.equal(response.headers.get('content-type'), 'image/png');
+    const { width, height } = inspect(image);
+    assert.deepEqual([width, height], [1200, 630]);
+    assert.ok(thumbnail(image, { width: 120, height: 63 }).length > 0);
+    sizes.push(image.length);
+  }
+  assert.equal(new Set(sizes).size, sizes.length);
 });
 
 test('a crash is logged and answered with a 500, as a page for people and text for programs', async (t) => {
