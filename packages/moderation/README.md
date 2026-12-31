@@ -5,8 +5,8 @@
 | Metric | Initial PR | Optimized |
 | :--- | ---: | ---: |
 | Model | 1.98 MB | 1.98 MB |
-| Moderation Wasm | 85.9 KB | **42.6 KB** |
-| Core + moderation Wasm | 687.1 KB | **680.2 KB** |
+| Moderation Wasm | 85.9 KB | **42.7 KB** |
+| Core + moderation Wasm | 687.1 KB | **681.0 KB** |
 
 The optimized build passes raw pixels directly to the model and reuses inference buffers.
 
