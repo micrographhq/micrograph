@@ -13,3 +13,7 @@ updates:
     groups:
       npm:
         patterns: ['*']
+        update-types: [minor, patch]
+    ignore:
+      # Its version decides the bytes of micrograph.wasm, so change it by hand and rebuild.
+      - dependency-name: binaryen
