@@ -6,7 +6,7 @@ An experiment: one program, all in Blood, with no C or OpenSSL, that resizes ima
 
 ## Build and run
 
-On Linux with [Blood](https://github.com/anomalyco/blood) 0.0.28, from the repository root:
+On Linux with [the pinned Blood compiler](../workspace.blood) and Node, from the repository root:
 
 ```sh
 sh server-blood/build.sh

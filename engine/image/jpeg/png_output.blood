@@ -32,7 +32,7 @@ priv fn png_output(planes: [Plane], o: u32, direct: bool, mixed: bool, profile: 
     // Moderation consumes the same upright pixels before PNG filtering and compression.
     let rgb: Vec<u8> = []
     if pixels {
-        rgb = Vec.with_capacity_u8(4 + w * h * 3)
+        rgb = Vec.with_capacity_u8(5 + w * h * 3)
         rgb.push_bytes([(w & 255).to_u8(), (w >> 8).to_u8(), (h & 255).to_u8(), (h >> 8).to_u8()])
     }
     let raw: Vec<u8> = Vec.filled((row + 1) * h, 0)

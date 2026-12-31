@@ -1,7 +1,8 @@
 #!/bin/sh
-# Builds out/micrograph-server-blood on Linux. Run from the repository root, with Blood 0.0.28 installed.
+# Builds out/micrograph-server-blood on Linux. Run from the repository root, with the pinned Blood compiler installed.
 # Isolate server dependencies and capabilities from the pure engine workspace.
 set -eu
+node native/check-blood.mjs --compiler
 copy=out/server-blood
 rm -rf "$copy"
 mkdir -p "$copy"

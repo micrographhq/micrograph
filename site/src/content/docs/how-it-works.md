@@ -46,7 +46,7 @@ CMYK, RGB and other unusual JPEGs also need more. To refuse images that need too
 
 ## From Blood
 
-The [source code](https://github.com/micrographhq/micrograph) is on GitHub. A program written in Blood 0.0.28 can use the engine directly:
+The [source code](https://github.com/micrographhq/micrograph) is on GitHub. A program written in Blood can use the engine directly:
 
 ```sh
 blood pkg add github:micrographhq/micrograph --branch main --path engine/image --name image

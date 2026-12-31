@@ -6,7 +6,7 @@
 | :--- | ---: | ---: |
 | Model | 1.98 MB | 1.98 MB |
 | Moderation Wasm | 85.9 KB | **42.6 KB** |
-| Core + moderation Wasm | 687.1 KB | **672.4 KB** |
+| Core + moderation Wasm | 687.1 KB | **680.2 KB** |
 
 The optimized build passes raw pixels directly to the model and reuses inference buffers.
 
@@ -70,7 +70,7 @@ Use a JSON array such as `[{"file":"a.jpg","label":"ordinary"},{"file":"b.jpg","
 
 ## Build
 
-From the repository root with Blood 0.0.28 and Clang 16 or later, run `npm install && npm run build && npm --prefix packages/moderation run build`. The model conversion scripts are unavailable.
+From the repository root with the pinned Blood compiler and Clang 16 or later, run `npm install && npm run build && npm --prefix packages/moderation run build`. The model conversion scripts are unavailable.
 
 ## Licence
 

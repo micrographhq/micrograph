@@ -25,6 +25,12 @@ try {
   }
   const image = join(directory, 'image.jpg');
   copyFileSync(inputs[0], image);
+  assert.match(execFileSync('out/micrograph', ['--help'], { encoding: 'utf8' }), /Usage: micrograph/);
+  for (const args of [[], ['--quality', '0'], ['--quality', '101'], ['--size', '1', '--sizes', '2'], ['--sizes', '']]) {
+    const output = args.length ? join(directory, 'invalid.jpg') : image;
+    assert.throws(() => execFileSync('out/micrograph', [image, output, ...args], { stdio: 'pipe' }));
+  }
+  assert.deepEqual(readFileSync(image), readFileSync(inputs[0]));
   const sizes = [160, 400, 800, 1600];
   for (const format of ['jpeg', 'webp', 'png']) {
     const suffix = format === 'jpeg' ? 'jpg' : format;

@@ -1167,7 +1167,7 @@ priv fn zigzag_quant(q: [u16; 64]) -> [i32; 64] {
 
 /// `Preview` is a small RGB image to analyse.
 @derive(Copy, Eq)
-pub enum Format { Jpeg, Webp, Png, Preview, Pixels }
+pub enum Format { Jpeg, Webp, Png, Preview, Pixels, Blurhash }
 
 /// One file to write, and its place in the results.
 @derive(Copy)
@@ -1370,6 +1370,7 @@ priv fn write_file(picture: view Picture, job: Job) -> Vec<u8> {
     let th = planes[0].out_h.to_u32()
     if job.format == .Png || job.format == .Pixels { return png_output(planes, o, picture.direct, picture.mixed, profile.whole, job.format == .Pixels) }
     if job.format == .Preview { return preview_rgb(planes, o) }
+    if job.format == .Blurhash { return blurhash(preview_rgb(planes, o), job.quality) }
     let webp = job.format == .Webp
     let which: u64 = if webp { planes[0].outputs.len() - 1 } else { 0 }
     if o == 1 && planes.len() >= 3 {

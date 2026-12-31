@@ -1,0 +1,7 @@
+/// Standalone thumbnail command. Only the CLI has host capabilities.
+Package {
+    name: "thumbnailer"
+    src: "."
+    entry: "thumbnailer.main"
+    deps: [Dep { name: "thumb" }, Dep { name: "image" }]
+}

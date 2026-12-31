@@ -1,8 +1,27 @@
 # Working on Micrograph
 
+## Keeping Blood in sync
+
+The root [workspace.blood](workspace.blood) selects the compiler. With Node and Blood installed, run
+
+```sh
+blood toolchain install "$(node native/check-blood.mjs --version)"
+npm run check:blood
+```
+
+Blood automatically selects the pinned version. Unset `BLOOD_TOOLCHAIN` if an override selects a different compiler.
+`npm run verify` checks the workspace pins and server lockfile even on machines without Blood.
+CI also downloads the pinned Linux compiler, verifies its SHA-256 and runs the Blood tests.
+
+For an upgrade, update the root pin and the pins in `packages/moderation/engine` and `server-blood`.
+Stage the engine and server as in `server-blood/build.sh`, run `blood pkg update` in the staged workspace
+and copy its regenerated `package.lock` back to `server-blood/`. Update the release checksum in
+`.github/workflows/verify.yml` and record the source tag in `engine/UPSTREAM.md`. Run the checks above,
+rebuild the Wasm and native artifacts and run `npm run verify` before committing them together.
+
 ## Building and testing
 
-Install Blood 0.0.28 and Clang 16 or later, run `npm install` or `pnpm install`, then `npm run build`. The build ends with Binaryen's `wasm-opt`,
+Install the pinned Blood compiler and Clang 16 or later, run `npm install` or `pnpm install`, then `npm run build`. The build ends with Binaryen's `wasm-opt`,
 which makes the file about 6% smaller to download and changes no output. It leaves functions with one caller alone,
 because the huge ones that inlining makes take V8 about 50 MiB more to compile.
 
@@ -214,7 +233,7 @@ free plan allows, so it needs Workers Paid.
 
 ## Native CLI
 
-With Blood 0.0.28, Clang 16+ and a C11 compiler on Linux or macOS, run from the repository root:
+With Node, the pinned Blood compiler and Clang 16+ on Linux or macOS, run from the repository root:
 
 ```sh
 npm run build:native
@@ -229,6 +248,6 @@ npm run test:native
 output path selects the prefix and format, e.g. `result-320.webp`. The image is
 decoded once for all of them. If a later output already exists, earlier files remain.
 
-Keep `libmicrograph.so` on Linux or `libmicrograph.dylib` on macOS beside the executable. The extension selects JPEG, WebP or PNG. The CLI
+The Blood CLI runs independently of the shared library. The extension selects JPEG, WebP or PNG. The CLI
 preserves existing files and only creates new output paths. The parity check compares native
 and Wasm output on bundled fixtures. Append input paths with `npm run test:native -- image.png`.
