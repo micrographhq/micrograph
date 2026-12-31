@@ -84,7 +84,7 @@ try {
   execFileSync('npm', ['--prefix', siteDir, 'run', 'build'], { stdio: 'inherit', env });
   const distDir = new URL('../site/dist/', import.meta.url);
   const pubDir = new URL('./public/', import.meta.url);
-  for (const stale of ['404.html', '500.html', '_astro', 'compare', 'quality', 'docs', 'docs.md', 'benchmark-corpus.json', 'llms.txt', 'llms-full.txt', 'robots.txt', 'sitemap-index.xml', 'sitemap-0.xml']) {
+  for (const stale of ['404.html', '500.html', '_astro', 'compare', 'quality', 'alphabet', 'docs', 'docs.md', 'benchmark-corpus.json', 'llms.txt', 'llms-full.txt', 'robots.txt', 'sitemap-index.xml', 'sitemap-0.xml']) {
     await rm(new URL(stale, pubDir), { recursive: true, force: true });
   }
   await cp(distDir, pubDir, { recursive: true });

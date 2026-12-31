@@ -10,7 +10,7 @@ export default defineConfig({
   },
   integrations: [
     sitemap({
-      filter: (page) => !page.endsWith('/quality/'), // hidden for now
+      filter: (page) => !/\/(quality|alphabet)\/$/.test(page), // hidden for now
       customPages: ['https://micrograph.dev/'],
     }),
   ],

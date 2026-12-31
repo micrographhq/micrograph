@@ -81,6 +81,7 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
     ['worker/public/compare/index.html', /benchmark-corpus\.json/],
     ['worker/public/compare/index.html', /<polyline class="native" points="0,/],
     ['worker/public/quality/index.html', /<meta name="robots" content="noindex, nofollow">/],
+    ['worker/public/alphabet/index.html', /<meta name="robots" content="noindex, nofollow">/],
     ['worker/public/llms.txt', /# Micrograph/],
     ['worker/public/llms.txt', /https:\/\/github\.com\/micrographhq\/micrograph/],
     ['worker/public/docs/index.html', /href="https:\/\/github\.com\/micrographhq\/micrograph"/],
@@ -96,7 +97,7 @@ test('the docs Node example runs as written, /install redirects, and Astro pages
     assert.match(readFileSync(file, 'utf8'), expected, file);
   }
   // Hidden for now.
-  for (const file of ['sitemap-0.xml', 'llms.txt', 'llms-full.txt', 'compare/index.html']) assert.doesNotMatch(readFileSync(`worker/public/${file}`, 'utf8'), /\/quality\//, file);
+  for (const file of ['sitemap-0.xml', 'llms.txt', 'llms-full.txt', 'compare/index.html']) assert.doesNotMatch(readFileSync(`worker/public/${file}`, 'utf8'), /\/(quality|alphabet)\//, file);
 });
 
 test('every link in the docs leads to a page and a heading that exist', () => {
