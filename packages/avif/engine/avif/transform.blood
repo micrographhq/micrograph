@@ -1,0 +1,296 @@
+namespace avif
+
+
+const DCT: u64 = 1
+const IDENTITY: u64 = 0
+const ADST: u64 = 2
+
+@inline(always)
+priv fn lanes(v: i32) -> simd<i32, 4> { std.simd.i32x4.splat(v) }
+
+@inline(always)
+@overflow(wrap)
+priv fn rot(a: simd<i32, 4>, x: i32, b: simd<i32, 4>, y: i32) -> simd<i32, 4> { (a * lanes(x) + b * lanes(y) + lanes(2048)) >> lanes(12) }
+
+@inline(always)
+@overflow(wrap)
+priv fn rot1(a: simd<i32, 4>, x: i32) -> simd<i32, 4> { (a * lanes(x) + lanes(2048)) >> lanes(12) }
+
+@inline(always)
+@overflow(wrap)
+priv fn rot4(a: simd<i32, 4>, x: i32, b: simd<i32, 4>, y: i32, c: simd<i32, 4>, z: i32, d: simd<i32, 4>, w: i32) -> simd<i32, 4> {
+    (a * lanes(x) + b * lanes(y) + c * lanes(z) + d * lanes(w) + lanes(2048)) >> lanes(12)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn scale(a: simd<i32, 4>, x: i32) -> simd<i32, 4> { (a * lanes(x) + lanes(128)) >> lanes(8) }
+
+@overflow(wrap)
+priv fn iidentity(mut c: [simd<i32, 4>], n: u64) {
+    for i in 0..n {
+        let v = c[i]
+        c[i] = if n == 4 { v + rot1(v, 1697) } else if n == 8 { v + v } else if n == 16 { v + v + ((v * lanes(1697) + lanes(1024)) >> lanes(11)) } else { v * lanes(4) }
+    }
+}
+
+priv fn inverse1(mut c: [simd<i32, 4>], kind: u64, n: u64) {
+    if kind == IDENTITY { iidentity(mut c, n) }
+    else if kind == DCT {
+        if n == 4 { idct4(mut c, 0, 1) } else if n == 8 { idct8(mut c, 0, 1) } else if n == 16 { idct16(mut c, 0, 1) }
+        else if n == 32 { idct32(mut c, 0, 1) } else { idct64(mut c, 0, 1) }
+    } else if n == 4 { iadst4(mut c, 0, 1) } else if n == 8 { iadst8(mut c, 0, 1) } else { iadst16(mut c, 0, 1) }
+}
+
+@inline(always)
+priv fn turn(mut c: [simd<i32, 4>], i: u64) {
+    let a = std.simd.i32x4.to_array(c[i])
+    let b = std.simd.i32x4.to_array(c[i + 1])
+    let d = std.simd.i32x4.to_array(c[i + 2])
+    let e = std.simd.i32x4.to_array(c[i + 3])
+    c[i] = std.simd.i32x4.from_array([a[0], b[0], d[0], e[0]])
+    c[i + 1] = std.simd.i32x4.from_array([a[1], b[1], d[1], e[1]])
+    c[i + 2] = std.simd.i32x4.from_array([a[2], b[2], d[2], e[2]])
+    c[i + 3] = std.simd.i32x4.from_array([a[3], b[3], d[3], e[3]])
+}
+
+@inline(always)
+priv fn turnf(mut c: [simd<f32, 4>], i: u64) {
+    let a = std.simd.f32x4.to_array(c[i])
+    let b = std.simd.f32x4.to_array(c[i + 1])
+    let d = std.simd.f32x4.to_array(c[i + 2])
+    let e = std.simd.f32x4.to_array(c[i + 3])
+    c[i] = std.simd.f32x4.from_array([a[0], b[0], d[0], e[0]])
+    c[i + 1] = std.simd.f32x4.from_array([a[1], b[1], d[1], e[1]])
+    c[i + 2] = std.simd.f32x4.from_array([a[2], b[2], d[2], e[2]])
+    c[i + 3] = std.simd.f32x4.from_array([a[3], b[3], d[3], e[3]])
+}
+
+/// Lines for the transforms to work in, kept so that they need no clearing.
+struct Room { a: Vec<simd<f32, 4>>, b: Vec<simd<f32, 4>>, mid: Vec<f32>, whole: Vec<simd<i32, 4>>, whole_mid: Vec<i32> }
+
+fn Room.new() -> Room {
+    Room { a: Vec.filled(64, flat(0.0)), b: Vec.filled(64, flat(0.0)), mid: Vec.filled(2048, 0.0), whole: Vec.filled(64, lanes(0)), whole_mid: Vec.filled(2048, 0) }
+}
+
+/// How far the first pass is shifted down, by the logs of width and height less two.
+priv const SHIFTS: [i32; 25] = [0, 0, 1, 0, 0, 0, 1, 1, 2, 0, 1, 1, 2, 1, 2, 0, 2, 1, 2, 1, 0, 0, 2, 1, 2]
+
+/// Adds the samples of `coefs`, kept column by column, to a block of `out`. `across` and `down` are the kinds of transform.
+@overflow(wrap)
+fn inverse(coefs: [i32], lw: u64, lh: u64, across: u64, down: u64, eob: u64, mut room: Room, mut out: [u8], at: u64, stride: u64) {
+    let w = 4u64 << lw
+    let h = 4u64 << lh
+    let sw = std.num.min<u64>(w, 32)
+    let sh = std.num.min<u64>(h, 32)
+    let shift = SHIFTS[lw * 5 + lh]
+    let half = lanes((1 << shift) >> 1)
+    let down_by = lanes(shift)
+    let thin = lw + 1 == lh || lh + 1 == lw
+    // Rows below the last level's diagonal are zero, and stay so.
+    let rows = std.num.min<u64>(sh, (eob + 4) & ~3u64)
+    let y: u64 = 0
+    while y < rows {
+        for x in 0..sw {
+            let v = std.simd.i32x4.load_slice(coefs, x * sh + y)
+            room.whole[x] = if thin { scale(v, 181) } else { v }
+        }
+        for x in sw..w { room.whole[x] = lanes(0) }
+        inverse1(mut room.whole, across, w)
+        for x in 0..w { room.whole[x] = (room.whole[x] + half) >> down_by }
+        let x: u64 = 0
+        while x < w {
+            turn(mut room.whole, x)
+            for k in 0..4u64 { std.simd.i32x4.store_slice(room.whole[x + k], mut room.whole_mid, (y + k) * w + x) }
+            x += 4
+        }
+        y += 4
+    }
+    let x: u64 = 0
+    while x < w {
+        for i in 0..rows { room.whole[i] = std.simd.i32x4.load_slice(room.whole_mid, i * w + x) }
+        for i in rows..h { room.whole[i] = lanes(0) }
+        inverse1(mut room.whole, down, h)
+        for i in 0..h {
+            let v = std.simd.i32x4.to_array((room.whole[i] + lanes(8)) >> lanes(4))
+            let p = at + i * stride + x
+            for k in 0..4u64 { out[p + k] = clip8(out[p + k].to_i32() + v[k]) }
+        }
+        x += 4
+    }
+}
+
+@inline(always)
+fn clip8(v: i32) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }
+
+/// What the forward transforms multiply by.
+struct Waves { halves: Vec<f32>, turns: Vec<f32> }
+
+fn Waves.new() -> Waves {
+    let halves: Vec<f32> = Vec.filled(128, 0.0)
+    let n: u64 = 2
+    while n <= 64 {
+        for i in 0..n / 2 { halves[n + i] = (0.5 / std.f64.cos(3.141592653589793 * (2 * i + 1).to_f64() / (2 * n).to_f64())).to_f32() }
+        n = n * 2
+    }
+    // Rows of the sine transforms: 4 at 0, 8 at 16 and 16 at 80.
+    let turns: Vec<f32> = Vec.filled(32, 0.0)
+    n = 8
+    while n <= 16 {
+        for i in 0..n { turns[n + i] = (2.0 * std.f64.cos(3.141592653589793 * (2 * i + 1).to_f64() / (4 * n).to_f64())).to_f32() }
+        n = n * 2
+    }
+    Waves { halves: move halves, turns: move turns }
+}
+
+@inline(always)
+priv fn flat(v: f32) -> simd<f32, 4> { std.simd.f32x4.splat(v) }
+
+/// Cosine transform of 4 lines, not yet scaled.
+@inline(always)
+priv fn cosine4(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>) -> [simd<f32, 4>; 4] {
+    let e = a + d
+    let f = b + c
+    let g = (a - d) * flat(0.5411961)
+    let h = (b - c) * flat(1.306563)
+    let i = (g - h) * flat(0.70710678)
+    [e + f, g + h + i, (e - f) * flat(0.70710678), i]
+}
+
+/// Cosine transform of 8 lines from `at`, not yet scaled.
+@inline(always)
+@overflow(wrap)
+priv fn cosine8(mut c: [simd<f32, 4>], at: u64) {
+    let v = load8(c, at)
+    let e = cosine4(v[0] + v[7], v[1] + v[6], v[2] + v[5], v[3] + v[4])
+    let o = cosine4((v[0] - v[7]) * flat(0.5097956), (v[1] - v[6]) * flat(0.6013449), (v[2] - v[5]) * flat(0.8999762), (v[3] - v[4]) * flat(2.5629154))
+    store8(mut c, at, [e[0], o[0] + o[1], e[1], o[1] + o[2], e[2], o[2] + o[3], e[3], o[3]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn load8(c: [simd<f32, 4>], at: u64) -> [simd<f32, 4>; 8] {
+    let s = c[at..at + 8]
+    [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn store8(mut c: [simd<f32, 4>], at: u64, v: [simd<f32, 4>; 8]) { let _ = std.slice.copy_from(mut c[at..at + 8], v) }
+
+/// Cosine transform of `n` lines from `at`, 8 or more, not yet scaled. `t` is room to work in.
+@overflow(wrap)
+priv fn cosine(mut c: [simd<f32, 4>], mut t: [simd<f32, 4>], halves: [f32], at: u64, n: u64) {
+    if n == 8 { cosine8(mut c, at); return }
+    let h = n / 2
+    for i in 0..h {
+        let a = c[at + i]
+        let b = c[at + n - 1 - i]
+        t[at + i] = a + b
+        t[at + h + i] = (a - b) * flat(halves[n + i])
+    }
+    cosine(mut t, mut c, halves, at, h)
+    cosine(mut t, mut c, halves, at + h, h)
+    for i in 0..h - 1 {
+        c[at + 2 * i] = t[at + i]
+        c[at + 2 * i + 1] = t[at + h + i] + t[at + h + i + 1]
+    }
+    c[at + n - 2] = t[at + h - 1]
+    c[at + n - 1] = t[at + n - 1]
+}
+
+/// One way of `forward`. Lengths are left larger by the root of `n / 2`, but for the identity
+/// and the sine transform of 4.
+@overflow(wrap)
+priv fn forward1(mut c: [simd<f32, 4>], mut t: [simd<f32, 4>], waves: view Waves, kind: u64, n: u64) {
+    if kind == IDENTITY { return }
+    if kind == DCT {
+        if n == 4 { let v = cosine4(c[0], c[1], c[2], c[3]); let _ = std.slice.copy_from(mut c[0..4], v) } else { cosine(mut c, mut t, waves.halves, 0, n) }
+        c[0] = c[0] * flat(0.70710678)
+        return
+    }
+    if n == 4 {
+        let s = (c[0] + c[1] - c[3]) * flat(0.5773503)
+        let a = c[0] * flat(0.22801343) + c[1] * flat(0.42852507) + c[2] * flat(0.5773503) + c[3] * flat(0.6565385)
+        let d = c[0] * flat(0.6565385) - c[1] * flat(0.22801343) - c[2] * flat(0.5773503) + c[3] * flat(0.42852507)
+        let e = c[0] * flat(0.42852507) - c[1] * flat(0.6565385) + c[2] * flat(0.5773503) - c[3] * flat(0.22801343)
+        c[0] = a
+        c[1] = s
+        c[2] = d
+        c[3] = e
+        return
+    }
+    // Longer sine transforms are cosine ones of the lines turned round, whose neighbours then come apart.
+    for i in 0..n { t[i] = c[n - 1 - i] * flat(waves.turns[n + i]) }
+    cosine(mut t, mut c, waves.halves, 0, n)
+    let last = t[0] * flat(0.5)
+    c[0] = last
+    for k in 1..n {
+        last = t[k] - last
+        c[k] = if k & 1 == 1 { flat(0.0) - last } else { last }
+    }
+}
+
+/// The transform of `w` by `h` differences, column by column. Only the lowest 32 waves each way are kept. Its scale keeps
+/// the sum of squares.
+@inline(never)
+@overflow(wrap)
+fn forward(diff: [f32], lw: u64, lh: u64, across: u64, down: u64, waves: view Waves, mut room: Room, mut out: [f32]) {
+    let w = 4u64 << lw
+    let h = 4u64 << lh
+    let sw = std.num.min<u64>(w, 32)
+    let sh = std.num.min<u64>(h, 32)
+    let x: u64 = 0
+    while x < w {
+        for y in 0..h { room.a[y] = std.simd.f32x4.load_slice(diff, y * GUESS + x) }
+        forward1(mut room.a, mut room.b, waves, down, h)
+        let y: u64 = 0
+        while y < sh {
+            turnf(mut room.a, y)
+            for k in 0..4u64 { std.simd.f32x4.store_slice(room.a[y + k], mut room.mid, (x + k) * sh + y) }
+            y += 4
+        }
+        x += 4
+    }
+    let scale = flat((if down == DCT || down == ADST && h > 4 { (2.0 / h.to_f32()).sqrt() } else { 1.0 }) * (if across == DCT || across == ADST && w > 4 { (2.0 / w.to_f32()).sqrt() } else { 1.0 }))
+    let y: u64 = 0
+    while y < sh {
+        for i in 0..w { room.a[i] = std.simd.f32x4.load_slice(room.mid, i * sh + y) }
+        forward1(mut room.a, mut room.b, waves, across, w)
+        for i in 0..sw { std.simd.f32x4.store_slice(room.a[i] * scale, mut out, i * sh + y) }
+        y += 4
+    }
+}
+
+test "transforms undo each other" {
+    let waves = Waves.new()
+    let room = Room.new()
+    let seed: u32 = 1
+    let sizes: Vec<(u64, u64)> = [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2), (3, 4), (4, 3)]
+    for size in sizes {
+        let lw = size.0
+        let lh = size.1
+        let kinds: Vec<(u64, u64)> = if lw > 2 || lh > 2 { [(1, 1)] } else { [(1, 1), (2, 2), (1, 2), (2, 1), (0, 0)] }
+        for kind in kinds {
+            let n = 16u64 << (lw + lh)
+            let diff: Vec<f32> = Vec.filled(4096, 0.0)
+            let w = 4u64 << lw
+            for i in 0..n {
+                seed = seed.wrapping_mul(1103515245).wrapping_add(12345)
+                // Smooth where 64 samples lose their high waves.
+                let v = if lw > 3 || lh > 3 { (i % w).to_f32() - (i / w).to_f32() } else { ((seed >> 16) % 160).to_f32() - 80.0 }
+                diff[i / w * GUESS + i % w] = v
+            }
+            let f: Vec<f32> = Vec.filled(1024, 0.0)
+            forward(diff, lw, lh, kind.0, kind.1, waves, mut room, mut f)
+            let shift = std.num.max<u64>((lw + lh + 1) / 2, 2) - 2
+            let c: Vec<i32> = []
+            for v in f { c.push(std.f32.round(v * 8.0 / (1u64 << shift).to_f32()).to_i32()) }
+            let out: Vec<u8> = Vec.filled(n, 128)
+            inverse(c, lw, lh, kind.0, kind.1, 1024, mut room, mut out, 0, w)
+            let worst: f32 = 0.0
+            for i in 0..n { worst = std.num.max<f32>(worst, (out[i].to_f32() - 128.0 - diff[i / w * GUESS + i % w]).abs()) }
+            assert "$lw $lh ${kind.0} ${kind.1} ${worst < 2.0}" == "$lw $lh ${kind.0} ${kind.1} true"
+        }
+    }
+}

@@ -1,0 +1,105 @@
+namespace avif
+
+// AV1's range coder. Each symbol's odds adapt as it is coded.
+
+struct Coder { out: Vec<u16>, low: u64, range: u32, count: i32 }
+
+fn Coder.new() -> Coder { Coder { out: [], low: 0, range: 0x8000, count: -9 } }
+
+@inline(always)
+@overflow(wrap)
+priv fn store(mut w: Coder, from: u32, to: u32, left: u32) {
+    let r = w.range
+    let u = if from >= 32768 { r } else { ((r >> 8) * (from >> 6) >> 1) + 4 * left }
+    let v = ((r >> 8) * (to >> 6) >> 1) + 4 * (left - 1)
+    let low = w.low + (r - u).to_u64()
+    let range = u - v
+    let d = (range.leading_zeros() - 16).to_i32()
+    let c = w.count
+    let s = c + d
+    if s >= 0 {
+        c += 16
+        let mask: u64 = (1u64 << c.to_u64()) - 1
+        if s >= 8 {
+            w.out.push((low >> c.to_u64()).to_u16())
+            low = low & mask
+            c -= 8
+            mask = mask >> 8
+        }
+        w.out.push((low >> c.to_u64()).to_u16())
+        s = c + d - 24
+        low = low & mask
+    }
+    w.low = low << d.to_u64()
+    w.range = range << d.to_u32()
+    w.count = s
+}
+
+/// Codes `symbol` of `n` with the odds at `at`, and adapts them.
+@overflow(wrap)
+fn put(mut w: Coder, mut cdf: [u16], at: u64, symbol: u64, n: u64) {
+    let from: u32 = if symbol == 0 { 32768 } else { cdf[at + symbol - 1].to_u32() }
+    let to: u32 = if symbol + 1 == n { 0 } else { cdf[at + symbol].to_u32() }
+    store(mut w, from, to, (n - symbol).to_u32())
+    let seen = cdf[at + n - 1].to_u32()
+    let rate: u32 = 4 + (seen >> 4) + (if n > 3 { 1 } else { 0 })
+    for i in 0..n - 1 {
+        let v = cdf[at + i].to_u32()
+        cdf[at + i] = (if i < symbol { v + ((32768 - v) >> rate) } else { v - (v >> rate) }).to_u16()
+    }
+    if seen < 32 { cdf[at + n - 1] = (seen + 1).to_u16() }
+}
+
+fn put_bool(mut w: Coder, set: bool, odds: u32) { if set { store(mut w, odds, 0, 1) } else { store(mut w, 32768, odds, 2) } }
+
+fn put_bits(mut w: Coder, value: u32, bits: u32) {
+    for i in 0..bits { put_bool(mut w, (value >> (bits - 1 - i)) & 1 == 1, 16384) }
+}
+
+fn put_golomb(mut w: Coder, value: u32) {
+    let x = value + 1
+    let n = 32 - x.leading_zeros()
+    put_bits(mut w, 0, n - 1)
+    put_bits(mut w, x, n)
+}
+
+@overflow(wrap)
+fn Coder.finish(move w: Coder) -> Vec<u8> {
+    let c = w.count
+    let e: u64 = ((w.low + 0x3fff) & ~0x3fffu64) | 0x4000
+    let s = 10 + c
+    if s > 0 {
+        let n: u64 = (1u64 << (c + 16).to_u64()) - 1
+        while s > 0 {
+            w.out.push((e >> (c + 16).to_u64()).to_u16())
+            e = e & n
+            s -= 8
+            c -= 8
+            n = n >> 8
+        }
+    }
+    let bytes: Vec<u8> = Vec.filled(w.out.len(), 0)
+    let carry: u32 = 0
+    let i = w.out.len()
+    while i > 0 {
+        i -= 1
+        carry += w.out[i].to_u32()
+        bytes[i] = carry.to_u8()
+        carry = carry >> 8
+    }
+    bytes
+}
+
+/// Bits written most significant first, for headers.
+struct Bits { bytes: Vec<u8>, used: u32 }
+
+fn Bits.new() -> Bits { Bits { bytes: [], used: 0 } }
+
+fn Bits.put(mut b: Bits, value: u32, bits: u32) {
+    for i in 0..bits {
+        if b.used == 0 { b.bytes.push(0) }
+        let last = b.bytes.len() - 1
+        b.bytes[last] = b.bytes[last] | (((value >> (bits - 1 - i)) & 1) << (7 - b.used)).to_u8()
+        b.used = (b.used + 1) & 7
+    }
+}

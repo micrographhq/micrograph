@@ -13,7 +13,7 @@ Blood automatically selects the pinned version. Unset `BLOOD_TOOLCHAIN` if an ov
 `npm run verify` checks the workspace pins and server lockfile even on machines without Blood.
 CI also downloads the pinned Linux compiler, verifies its SHA-256 and runs the Blood tests.
 
-For an upgrade, update the root pin and the pins in `packages/moderation/engine` and `server-blood`.
+For an upgrade, update the root pin and the pins in `packages/avif/engine`, `packages/moderation/engine` and `server-blood`.
 Stage the engine and server as in `server-blood/build.sh`, run `blood pkg update` in the staged workspace
 and copy its regenerated `package.lock` back to `server-blood/`. Update the release checksum in
 `.github/workflows/verify.yml` and record the source tag in `engine/UPSTREAM.md`. Run the checks above,
@@ -36,13 +36,14 @@ has its own dependency lock and grants. Run its build on Linux before testing th
 ```sh
 blood check && blood lint --dead && blood test
 (cd packages/moderation/engine && blood check && blood lint --dead && blood test)
+(cd packages/avif/engine && blood check && blood lint --dead && blood test)
 sh server-blood/build.sh
 (cd out/server-blood && blood lint --dead && blood test)
 node server-blood/check.mjs
 ```
 
-Rebuild the three Wasm files with `npm run build`, `npm run build:cells` and
-`npm --prefix packages/moderation run build`. See [the upstream notes](engine/UPSTREAM.md) for compiler upgrades.
+Rebuild the four Wasm files with `npm run build`, `npm run build:cells`,
+`npm --prefix packages/moderation run build` and `npm --prefix packages/avif run build`. See [the upstream notes](engine/UPSTREAM.md) for compiler upgrades.
 
 Run `npm test` with Node 22.15+ to exercise the committed Wasm, the bundled fixtures and every package in `packages/`.
 `npm run verify` is the full check. It also builds the static assets, checks types and the demo scripts, and does a dry run

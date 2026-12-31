@@ -31,5 +31,6 @@ jobs:
       - run: npm run check:blood -- --tracked
       - run: blood check && blood lint --dead && blood test
       - run: cd packages/moderation/engine && blood check && blood test
+      - run: cd packages/avif/engine && blood check && blood test
       - run: sh server-blood/build.sh
       - run: cd out/server-blood && blood test --frozen

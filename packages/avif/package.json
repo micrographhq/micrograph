@@ -1,0 +1,29 @@
+{
+  "name": "@micrograph/avif",
+  "version": "0.1.0-alpha.0",
+  "private": true,
+  "description": "Alpha: AVIF output for @micrograph/core, for Node, Workers and browsers",
+  "keywords": ["image", "avif", "av1", "encoder", "wasm", "micrograph"],
+  "license": "MIT AND BSD-2-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micrographhq/micrograph.git",
+    "directory": "packages/avif"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./avif.wasm": "./avif.wasm"
+  },
+  "files": ["index.mjs", "png.mjs", "index.d.mts", "avif.wasm", "LICENSE-blood", "THIRD-PARTY-NOTICES.md"],
+  "scripts": {
+    "build": "sh build.sh"
+  },
+  "peerDependencies": {
+    "@micrograph/core": "^0.7.0"
+  }
+}

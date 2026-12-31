@@ -1,0 +1,282 @@
+namespace avif
+
+/// Colour samples and, last, how opaque each place is, if that is known.
+@derive(Copy)
+struct Picture { pixels: [u8], width: u64, height: u64, channels: u64 }
+
+/// A part of a picture, coded without the others.
+@derive(Copy)
+struct Area { x: u64, y: u64, w: u64, h: u64 }
+
+/// How a picture is cut into tiles, as logs of their numbers. A tile is at most 4096 pixels wide and 9 million in all, so
+/// `more` says whether there could be more each way, and `size` is how many 64-pixel squares each has.
+@derive(Copy)
+struct Tiles { logs: [u32; 2], more: [bool; 2], size: [u64; 2] }
+
+priv fn halvings(size: u64, whole: u64) -> u32 { let k: u32 = 0; while size << k.to_u64() < whole { k += 1 }; k }
+
+priv fn Tiles.new(width: u64, height: u64) -> Tiles {
+    let across = (width + 63) / 64
+    let down = (height + 63) / 64
+    let columns = halvings(64, across)
+    let least = std.num.max<u32>(columns, halvings(2304, across * down))
+    let rows = least - columns
+    Tiles {
+        logs: [columns, rows], more: [columns < halvings(1, std.num.min<u64>(across, 64)), rows < halvings(1, std.num.min<u64>(down, 64))],
+        size: [(across + (1 << columns.to_u64()) - 1) >> columns.to_u64(), (down + (1 << rows.to_u64()) - 1) >> rows.to_u64()],
+    }
+}
+
+/// The colour that unseen places of each 16-pixel square in a row of them should take: the mean of those that show.
+@overflow(wrap)
+priv fn fills(p: view Picture, top: u64, mut out: Vec<[u8; 3]>) {
+    let last: [u8; 3] = [0; 3]
+    for k in 0..out.len() {
+        let sums: [u32; 3] = [0; 3]
+        let count: u32 = 0
+        for y in top..std.num.min<u64>(top + 16, p.height) {
+            for x in 16 * k..std.num.min<u64>(16 * k + 16, p.width) {
+                let at = (y * p.width + x) * 4
+                if p.pixels[at + 3] != 0 {
+                    for c in 0..3u64 { sums[c] += p.pixels[at + c].to_u32() }
+                    count += 1
+                }
+            }
+        }
+        if count > 0 { for c in 0..3u64 { last[c] = (sums[c] / count).to_u8() } }
+        out[k] = last
+    }
+}
+
+priv fn Plane.new(stride: u64, height: u64) -> Plane {
+    // With room to load 16 samples from the last few.
+    Plane { src: Vec.filled(stride * height + 16, 0), rec: Vec.filled(stride * height, 0), stride }
+}
+
+/// Turns an area into a full plane of brightness and two of colour at half size, with BT.601's weights and the full range.
+@overflow(wrap)
+priv fn colour_planes(p: view Picture, a: Area) -> Vec<Plane> {
+    let w = (a.w + 63) & ~63u64
+    let h = (a.h + 63) & ~63u64
+    let planes: Vec<Plane> = [Plane.new(w, h), Plane.new(w / 2, h / 2), Plane.new(w / 2, h / 2)]
+    let sums: Vec<i32> = Vec.filled(w * 2, 0)
+    let unseen: Vec<[u8; 3]> = Vec.filled(if p.channels == 4 { (p.width + 15) / 16 } else { 0 }, [0; 3])
+    for j in 0..h {
+        let y = std.num.min<u64>(a.y + j, p.height - 1)
+        if p.channels == 4 && (y & 15 == 0 || j == 0) { fills(p, y & ~15u64, mut unseen) }
+        for i in 0..w {
+            let x = std.num.min<u64>(a.x + i, p.width - 1)
+            let at = (y * p.width + x) * p.channels
+            let c: [u8; 3] = if p.channels == 4 && p.pixels[at + 3] == 0 { unseen[x >> 4] } else { [p.pixels[at], p.pixels[at + 1], p.pixels[at + 2]] }
+            let r = c[0].to_i32()
+            let g = c[1].to_i32()
+            let b = c[2].to_i32()
+            planes[0].src[j * w + i] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16).to_u8()
+            let k = i & ~1u64
+            sums[k] += -11059 * r - 21709 * g + 32768 * b
+            sums[k + 1] += 32768 * r - 27439 * g - 5329 * b
+        }
+        if j & 1 == 1 {
+            for i in 0..w {
+                planes[1 + (i & 1)].src[(j >> 1) * (w / 2) + (i >> 1)] = clip8(((sums[i] + 131072) >> 18) + 128)
+                sums[i] = 0
+            }
+        }
+    }
+    planes
+}
+
+priv fn opacity_plane(p: view Picture, a: Area) -> Vec<Plane> {
+    let w = (a.w + 63) & ~63u64
+    let h = (a.h + 63) & ~63u64
+    let plane = Plane.new(w, h)
+    for j in 0..h {
+        let y = std.num.min<u64>(a.y + j, p.height - 1)
+        for i in 0..w { plane.src[j * w + i] = p.pixels[(y * p.width + std.num.min<u64>(a.x + i, p.width - 1)) * 4 + 3] }
+    }
+    [plane]
+}
+
+/// AV1's level for a size, which tells decoders what they need, or 31 for more than any level allows.
+priv fn level_of(width: u64, height: u64) -> u32 {
+    let n = width * height
+    if n <= 2359296 && width <= 4096 && height <= 2304 { 8 } else if n <= 8912896 && width <= 8192 && height <= 4352 { 12 }
+    else if n <= 35651584 && width <= 16384 && height <= 8704 { 16 } else { 31 }
+}
+
+priv fn sequence_header(p: view Picture, opacity: bool) -> Vec<u8> {
+    let b = Bits.new()
+    b.put(0, 3) // Profile 0: 8 or 10 bits, colour at half size.
+    b.put(3, 2) // A still picture, with short headers.
+    b.put(level_of(p.width, p.height), 5)
+    b.put(15, 4)
+    b.put(15, 4)
+    b.put((p.width - 1).to_u32(), 16)
+    b.put((p.height - 1).to_u32(), 16)
+    b.put(0, 3) // 64-pixel squares, no filter intra, no edge filter.
+    b.put(0, 3) // None of the extra tools.
+    if opacity {
+        b.put(2, 3) // 8 bits, in grey.
+        b.put(1, 1)
+    } else {
+        b.put(1, 3) // 8 bits, in colour, whose description follows.
+        b.put(1, 8)
+        b.put(13, 8)
+        b.put(6, 8)
+        b.put(1, 1)
+        b.put(0, 3) // Unknown colour place, shared colour steps.
+    }
+    b.put(0, 1) // No film grain.
+    b.put(1, 1)
+    b.bytes
+}
+
+priv fn frame_header(tiles: view Tiles, base: i32, opacity: bool) -> Vec<u8> {
+    let b = Bits.new()
+    b.put(0, 3) // Adapt odds, no screen tools, shown at its own size.
+    b.put(1, 1) // Tiles of one size.
+    for more in tiles.more { if more { b.put(0, 1) } }
+    let logs = tiles.logs[0] + tiles.logs[1]
+    if logs > 0 {
+        b.put(0, logs)
+        b.put(3, 2) // Their sizes take 4 bytes.
+    }
+    b.put(base.to_u32(), 8)
+    b.put(0, if opacity { 1 } else { 3 }) // The same steps throughout,
+    b.put(0, 2) // no matrices, no segments,
+    b.put(1, 1) // but each square may move its steps, by fours,
+    b.put(2, 2)
+    b.put(0, 1) // and not its filter.
+    let q = AC_STEPS[base.to_u64()].to_f32()
+    let level = std.num.clamp<i32>((q * 0.0469 - 0.626).to_i32(), 0, 63).to_u32()
+    for _ in 0..(if opacity || level == 0 { 2u64 } else { 4 }) { b.put(level, 6) }
+    b.put(0, 4)
+    b.put(0, 1) // The largest transforms.
+    b.put(1, 1) // The short set of transform kinds.
+    b.bytes
+}
+
+priv fn append(mut out: Vec<u8>, more: [u8]) { for v in more { out.push(v) } }
+
+priv fn put32(mut out: Vec<u8>, v: u64) { for i in 0..4u64 { out.push((v >> (24 - 8 * i)).to_u8()) } }
+
+/// A unit of AV1 data, whose `head` is its kind.
+priv fn put_unit(mut out: Vec<u8>, head: u8, body: [u8]) {
+    out.push(head)
+    let n = body.len()
+    while n > 127 { out.push((n & 127 | 128).to_u8()); n = n >> 7 }
+    out.push(n.to_u8())
+    append(mut out, body)
+}
+
+/// Codes a picture's colour or its opacity as AV1.
+priv fn code(p: view Picture, base: i32, opacity: bool) -> Vec<u8> {
+    let tiles = Tiles.new(p.width, p.height)
+    let (across, down) = (tiles.size[0] * 64, tiles.size[1] * 64)
+    let areas: Vec<Area> = []
+    let y: u64 = 0
+    while y < p.height {
+        let x: u64 = 0
+        while x < p.width {
+            areas.push(Area { x, y, w: std.num.min<u64>(across, p.width - x), h: std.num.min<u64>(down, p.height - y) })
+            x += across
+        }
+        y += down
+    }
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    let body = frame_header(tiles, base, opacity)
+    if areas.len() > 1 {
+        for a in areas {
+            let (s, n) = busy_sum(encoder_of(p, a, base, opacity))
+            sum += s
+            count += n
+        }
+        body.push(0)
+    }
+    for i in 0..areas.len() {
+        let e = encoder_of(p, areas[i], base, opacity)
+        if areas.len() == 1 { let all = busy_sum(e); sum = all.0; count = all.1 }
+        let data = encode_tile(mut e, sum / count)
+        if i + 1 < areas.len() { for k in 0..4u64 { body.push(((data.len() - 1) >> (8 * k)).to_u8()) } }
+        append(mut body, data)
+    }
+    let out: Vec<u8> = []
+    put_unit(mut out, 0x0a, sequence_header(p, opacity))
+    put_unit(mut out, 0x32, body)
+    out
+}
+
+priv fn encoder_of(p: view Picture, a: Area, base: i32, opacity: bool) -> Encoder {
+    Encoder.new(if opacity { opacity_plane(p, a) } else { colour_planes(p, a) }, ((a.w + 7) >> 3) * 2, ((a.h + 7) >> 3) * 2, base)
+}
+
+/// Adds a box called `name`, holding `parts` one after another.
+priv fn put_box(mut out: Vec<u8>, name: [u8], parts: [Vec<u8>]) {
+    let size: u64 = 8
+    for p in parts { size += p.len() }
+    put32(mut out, size)
+    append(mut out, name)
+    for p in parts { append(mut out, p) }
+}
+
+priv fn boxed(name: [u8], body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_box(mut out, name, [body.to_vec()])
+    out
+}
+
+/// A whole AVIF file. `base` is the step number for colour, 1 to 255, and `profile` an ICC profile or nothing.
+fn encode(p: view Picture, base: i32, profile: [u8]) -> Vec<u8> {
+    let opaque = true
+    if p.channels == 4 { for i in 0..p.width * p.height { if p.pixels[i * 4 + 3] != 255 { opaque = false; break } } }
+    let items: Vec<Vec<u8>> = [code(p, base, false)]
+    // Errors in opacity show as halos, so it takes smaller steps.
+    if !opaque { items.push(code(p, std.num.max<i32>(base / 2, 1), true)) }
+    let level = level_of(p.width, p.height).to_u8()
+    let size: Vec<u8> = [0, 0, 0, 0]
+    put32(mut size, p.width)
+    put32(mut size, p.height)
+    let about: Vec<Vec<u8>> = [boxed(b"ispe", size), boxed(b"pixi", [0, 0, 0, 0, 3, 8, 8, 8]), boxed(b"av1C", [0x81, level, 0x0c, 0]), boxed(b"colr", b"nclx\x00\x01\x00\x0d\x00\x06\x80")]
+    // Which of those go with each item, by number. The top bit marks what a reader must understand.
+    let uses: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, items.len().to_u8(), 0, 1, if profile.is_empty() { 4 } else { 5 }, 1, 2, 0x83, 4]
+    if !profile.is_empty() {
+        let colour = b"prof".to_vec()
+        append(mut colour, profile)
+        about.push(boxed(b"colr", colour))
+        uses.push(5)
+    }
+    let kinds: Vec<Vec<u8>> = [[0, 0, 0, 0, 0, items.len().to_u8()], boxed(b"infe", b"\x02\x00\x00\x00\x00\x01\x00\x00av01\x00")]
+    let rest: Vec<Vec<u8>> = [[0, 0, 0, 0], boxed(b"hdlr", b"\x00\x00\x00\x00\x00\x00\x00\x00pict\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"), boxed(b"pitm", [0, 0, 0, 0, 0, 1])]
+    if !opaque {
+        let n = about.len().to_u8()
+        append(mut uses, [0, 2, 4, 1, n + 1, 0x80 | (n + 2), n + 3])
+        about.push(boxed(b"pixi", [0, 0, 0, 0, 1, 8]))
+        about.push(boxed(b"av1C", [0x81, level, 0x1c, 0]))
+        about.push(boxed(b"auxC", b"\x00\x00\x00\x00urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\x00"))
+        kinds.push(boxed(b"infe", b"\x02\x00\x00\x00\x00\x02\x00\x00av01\x00"))
+        rest.push(boxed(b"iref", b"\x00\x00\x00\x00\x00\x00\x00\x0eauxl\x00\x02\x00\x01\x00\x01"))
+    }
+    let list: Vec<u8> = []
+    put_box(mut list, b"iinf", kinds)
+    rest.push(move list)
+    let shared: Vec<u8> = []
+    put_box(mut shared, b"ipco", about)
+    append(mut shared, boxed(b"ipma", uses))
+    rest.push(boxed(b"iprp", shared))
+    let out: Vec<u8> = boxed(b"ftyp", b"avif\x00\x00\x00\x00avifmif1miaf")
+    // The data comes after the rest, the box that says where each item is, and the headers of that and two more boxes.
+    let at = out.len() + 8 + 8 + 8 + 8 + 14 * items.len()
+    for r in rest { at += r.len() }
+    let places: Vec<u8> = [0, 0, 0, 0, 0x44, 0, 0, items.len().to_u8()]
+    for i in 0..items.len() {
+        append(mut places, [0, i.to_u8() + 1, 0, 0, 0, 1])
+        put32(mut places, at)
+        put32(mut places, items[i].len())
+        at += items[i].len()
+    }
+    rest.push(boxed(b"iloc", places))
+    put_box(mut out, b"meta", rest)
+    put_box(mut out, b"mdat", items)
+    out
+}

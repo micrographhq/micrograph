@@ -1,0 +1,850 @@
+namespace avif
+
+/// One plane of the picture and of what a decoder will have, both with whole 64-pixel squares.
+struct Plane { src: Vec<u8>, rec: Vec<u8>, stride: u64 }
+
+@derive(Copy)
+struct Block {
+    x: u64, y: u64, lw: u64, lh: u64, mode: u64, turn: i32,
+    /// For colour, if this block carries any.
+    chroma: bool, cmode: u64, cturn: i32, alpha: [i32; 2],
+    skip: bool, kind: u64, ends: [u64; 3],
+}
+
+/// What a bit is worth, as a share of the square of a step.
+const WORTH: f32 = 0.09
+/// How much more an error in colour counts than one in brightness.
+const COLOUR: f32 = 1.6
+/// How much larger the steps of a busy square are than those of a smooth one, for each doubling of its variance.
+const EASE: f32 = 7.0
+/// How far above the best a way to cut up a square may look, and still be tried in full. Less is faster, and makes larger files.
+const CLOSE: f32 = 1.03
+
+struct Encoder {
+    planes: Vec<Plane>,
+    /// Size in units of 4 pixels.
+    w: u64, h: u64,
+    cdf: Vec<u16>, costs: Costs, coder: Coder,
+    scans: Vec<Scan>, waves: Waves,
+    /// What neighbours chose, by `kind * wide + x` above and then `kind * 16 + y % 16` on the left.
+    seen: Vec<u8>, wide: u64,
+    index: i32, sent: i32, quants: [Quant; 3], lambda: f32,
+    // What the search has settled on so far, in coding order.
+    blocks: Vec<Block>, levels: Vec<i16>, parts: Vec<u8>,
+    /// The cuts worth trying of each square, a bit for each.
+    worth: Vec<u8>,
+    /// The most promising modes and turns of each block.
+    picks: Vec<[(u64, i32); 8]>,
+    // Room to work in.
+    keep: Vec<Vec<u8>>, near: Vec<u8>, edge: Vec<u8>, guess: Vec<i16>, diff: Vec<f32>, wave: Vec<f32>, trial: Vec<i16>, best: Vec<i16>, coefs: Vec<i32>, ac: Vec<i32>,
+    second: Vec<i16>, room: Room, tried: Vec<Vec<f32>>,
+}
+
+const SEEN_MODE: u64 = 0
+const SEEN_SKIP: u64 = 1
+const SEEN_PART: u64 = 2
+const SEEN_LEVELS: u64 = 3
+
+/// The transforms across and down, by AV1's number in the short set.
+const KINDS: [(u64, u64); 5] = [(IDENTITY, IDENTITY), (DCT, DCT), (ADST, ADST), (DCT, ADST), (ADST, DCT)]
+/// The kind that a colour mode implies.
+priv const CHROMA_KINDS: [u64; 14] = [1, 3, 4, 1, 2, 3, 4, 4, 3, 2, 3, 4, 2, 1]
+priv const MODE_GROUPS: [u64; 13] = [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0]
+priv const PART_MARKS: [u8; 6] = [0, 0x10, 0x18, 0x1c, 0x1e, 0x1f]
+
+@inline(always)
+@overflow(wrap)
+priv fn left_of(e: view Encoder, kind: u64, y: u64) -> u64 { 6 * e.wide + kind * 16 + (y & 15) }
+
+@overflow(wrap)
+priv fn mark_seen(mut e: Encoder, kind: u64, x: u64, y: u64, w: u64, h: u64, above: u8, left: u8) {
+    let a = kind * e.wide + x
+    for i in 0..w { e.seen[a + i] = above }
+    let l = left_of(e, kind, y)
+    for i in 0..h { e.seen[l + i] = left }
+}
+
+/// Records a block for its neighbours.
+priv fn settle(mut e: Encoder, b: Block, marks: [u8; 3]) {
+    let w = 1u64 << b.lw
+    let h = 1u64 << b.lh
+    mark_seen(mut e, SEEN_MODE, b.x, b.y, w, h, b.mode.to_u8(), b.mode.to_u8())
+    let skip: u8 = if b.skip { 1 } else { 0 }
+    mark_seen(mut e, SEEN_SKIP, b.x, b.y, w, h, skip, skip)
+    mark_seen(mut e, SEEN_PART, b.x, b.y, w, h, PART_MARKS[5 - b.lw], PART_MARKS[5 - b.lh])
+    mark_seen(mut e, SEEN_LEVELS, b.x, b.y, w, h, marks[0], marks[0])
+    if b.chroma {
+        for p in 1..3u64 { mark_seen(mut e, SEEN_LEVELS + p, b.x & ~1u64, b.y & ~1u64, std.num.max<u64>(w, 2), std.num.max<u64>(h, 2), marks[p], marks[p]) }
+    }
+}
+
+/// What neighbours will see of a block's levels: roughly how many, and the sign of the first.
+priv fn level_mark(levels: [i16]) -> u8 {
+    if levels.is_empty() { return 0x40 }
+    let sum: i32 = 0
+    for l in levels { sum += l.to_i32().abs() }
+    let sign: i32 = if levels[0] == 0 { 0x40 } else if levels[0] < 0 { 0 } else { 0x80 }
+    (std.num.min<i32>(sum, 63) | sign).to_u8()
+}
+
+/// Where the odds are that a block has no levels, and those of its first sign.
+@overflow(wrap)
+priv fn level_odds(e: view Encoder, p: u64, x: u64, y: u64, lw: u64, lh: u64) -> (u64, u64) {
+    let a = (SEEN_LEVELS + p) * e.wide + x
+    let l = left_of(e, SEEN_LEVELS + p, y)
+    let w = 1u64 << lw
+    let h = 1u64 << lh
+    let sum: i32 = 0
+    let above: u64 = 0
+    let left: u64 = 0
+    for i in 0..w { let v = e.seen[a + i]; sum += (v >> 6).to_i32() - 1; if v != 0x40 { above = 1 } }
+    for i in 0..h { let v = e.seen[l + i]; sum += (v >> 6).to_i32() - 1; if v != 0x40 { left = 1 } }
+    let sign: u64 = if sum == 0 { 0 } else if sum < 0 { 1 } else { 2 }
+    let class = if p == 0 { size_class(lw, lh) } else { size_class(lw - 1, lh - 1) }
+    let ctx = if p == 0 { 0 } else { 7 + above + left }
+    (C_SKIP + (class * 13 + ctx) * 2, C_DC_SIGN + ((if p == 0 { 0 } else { 3 }) + sign) * 2)
+}
+
+/// Whether the block at (`ax`, `ay`) comes before the one at (`bx`, `by`), both inside one 64-pixel square.
+priv fn before(ax: u64, ay: u64, bx: u64, by: u64) -> bool {
+    let x = ax ^ bx
+    let y = ay ^ by
+    // The highest place where they part decides, with rows first.
+    if y < x && y < (x ^ y) { ax < bx } else { ay < by }
+}
+
+/// Gathers the samples around a block of `w` by `h` at (`px`, `py`) of a plane. (`x`, `y`, `uw`, `uh`) is the same place in units.
+/// A `first` look goes by the source, since nothing is finished yet.
+@overflow(wrap)
+priv fn gather(mut e: Encoder, p: u64, x: u64, y: u64, uw: u64, uh: u64, first: bool) -> Sides {
+    let s: u64 = if p == 0 { 2 } else { 1 }
+    let px = x << s
+    let py = y << s
+    let w = uw << s
+    let h = uh << s
+    let above = y > 0
+    let left = x > 0
+    let right = above && x + uw < e.w && ((y & 15) == 0 || (((x + uw) & 15) != 0 && before((x + uw) & 15, (y - 1) & 15, x & 15, y & 15)))
+    let below = left && y + uh < e.h && ((y + uh) & 15) != 0 && ((x & 15) == 0 || before((x - 1) & 15, (y + uh) & 15, x & 15, y & 15))
+    let stride = e.planes[p].stride
+    let from: [u8] = if first { e.planes[p].src } else { e.planes[p].rec }
+    let at = py * stride + px
+    if above {
+        let n = if right { w + std.num.min<u64>(w, (e.w - x - uw) << s) } else { w }
+        for i in 0..n { e.edge[129 + i] = from[at - stride + i] }
+        let v = e.edge[128 + n]
+        for i in n..2 * w { e.edge[129 + i] = v }
+    } else {
+        let v = if left { from[at - 1] } else { 127 }
+        for i in 0..2 * w { e.edge[129 + i] = v }
+    }
+    if left {
+        let n = if below { h + std.num.min<u64>(h, (e.h - y - uh) << s) } else { h }
+        for i in 0..n { e.edge[127 - i] = from[at + i * stride - 1] }
+        let v = e.edge[128 - n]
+        for i in n..2 * h { e.edge[127 - i] = v }
+    } else {
+        let v = if above { from[at - stride] } else { 129 }
+        for i in 0..2 * h { e.edge[127 - i] = v }
+    }
+    e.edge[128] = if above && left { from[at - stride - 1] } else if above { from[at - stride] } else if left { from[at - 1] } else { 128 }
+    Sides { above, left }
+}
+
+/// Sixteen samples of a plane less a guess at them.
+@inline(always)
+@overflow(wrap)
+priv fn less(src: [u8], at: u64, guess: [i16], g: u64) -> simd<i16, 16> {
+    std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(src, at)) - std.simd.i16x16.load_slice(guess, g)
+}
+
+/// Sets `e.diff` to the source less `e.guess`, and returns the sum of squares.
+@overflow(wrap)
+priv fn differ(mut e: Encoder, p: u64, at: u64, w: u64, h: u64) -> f32 {
+    let sum = std.simd.i32x8.splat(0)
+    let stride = e.planes[p].stride
+    let used = narrow(w)
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let d = less(e.planes[p].src, at + y * stride + x, e.guess, y * GUESS + x) & used
+            sum = sum + std.simd.i16x16.madd(d, d)
+            let part: [i16; 16] = [0; 16]
+            std.simd.i16x16.store_slice(d, mut part, 0)
+            for k in 0..2u64 { std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(part, 8 * k))), mut e.diff, y * GUESS + x + 8 * k) }
+            x += 16
+        }
+    }
+    std.simd.i32x8.reduce_add(sum).to_f32()
+}
+
+/// Ones for the places that a block of `w` has among 16.
+@inline(always)
+priv fn narrow(w: u64) -> simd<i16, 16> {
+    std.simd.i16x16.from_array(if w == 4 { [-1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } else if w == 8 { [-1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0] } else { [-1; 16] })
+}
+
+/// A guess at how many bits and how much error a prediction leaves: the sum of sizes of 4x4 Hadamard waves.
+@overflow(wrap)
+priv fn roughness(mut e: Encoder, at: u64, w: u64, h: u64) -> f32 {
+    let total = std.simd.u32x8.splat(0)
+    let stride = e.planes[0].stride
+    let used = narrow(w)
+    let y: u64 = 0
+    while y < h {
+        let x: u64 = 0
+        while x < w {
+            let r: [simd<i16, 16>; 4] = [used; 4]
+            for k in 0..4u64 { r[k] = less(e.planes[0].src, at + (y + k) * stride + x, e.guess, (y + k) * GUESS + x) & used }
+            let a = r[0] + r[2]
+            let b = r[1] + r[3]
+            let c = r[0] - r[2]
+            let d = r[1] - r[3]
+            total = total + (waves(a + b) + waves(a - b) + waves(c + d) + waves(c - d))
+            x += 16
+        }
+        y += 4
+    }
+    std.simd.u32x8.reduce_add(total).to_f32() * 0.5
+}
+
+/// Half the sum of sizes of the waves along each four of `v`. The larger of two sizes is half the sum of those of their sum
+/// and difference.
+@inline(always)
+@overflow(wrap)
+priv fn waves(v: simd<i16, 16>) -> simd<u32, 8> {
+    let t: [u8; 32] = [0; 32]
+    std.simd.i16x16.store(v, mut t, 0)
+    std.simd.u64x4.store(std.simd.u64x4.load(t, 0) >> std.simd.u64x4.splat(32), mut t, 0)
+    let far = std.simd.i16x16.load(t, 0)
+    larger(size_of(v + far)) + larger(size_of(v - far))
+}
+
+@inline(always)
+priv fn larger(v: simd<i16, 16>) -> simd<u32, 8> {
+    let t: [u8; 32] = [0; 32]
+    std.simd.i16x16.store(v, mut t, 0)
+    let pairs = std.simd.u32x8.load(t, 0)
+    std.simd.u32x8.store(pairs >> std.simd.u32x8.splat(16), mut t, 0)
+    std.simd.i16x16.store(std.simd.i16x16.max(v, std.simd.i16x16.load(t, 0)), mut t, 0)
+    // Only the lower two of each four samples have both halves.
+    std.simd.u32x8.load(t, 0) & std.simd.u32x8.from_array([0xffff, 0, 0xffff, 0, 0xffff, 0, 0xffff, 0])
+}
+
+/// Transforms `e.diff` and chooses its levels into `e.trial`.
+@inline(never)
+priv fn attempt(mut e: Encoder, p: u64, lw: u64, lh: u64, kind: u64, sign: u64) -> Coded {
+    let (across, down) = KINDS[kind]
+    forward(e.diff, lw, lh, across, down, e.waves, mut e.room, mut e.wave)
+    choose(e.wave, e.scans[lw * 5 + lh], e.costs, lw, lh, if p == 0 { 0 } else { 1 }, e.quants[p], sign, mut e.near, mut e.trial)
+}
+
+/// Writes a guess and its levels to the finished picture.
+@overflow(wrap)
+priv fn finish(mut e: Encoder, p: u64, at: u64, lw: u64, lh: u64, kind: u64, guess: [i16], levels: [i16], steps: [i32; 2]) {
+    let w = 4u64 << lw
+    let h = 4u64 << lh
+    let stride = e.planes[p].stride
+    for y in 0..h { for x in 0..w { e.planes[p].rec[at + y * stride + x] = guess[y * GUESS + x].to_u8() } }
+    if levels.is_empty() { return }
+    let class = size_class(lw, lh)
+    let shift: i32 = if class > 2 { class.to_i32() - 2 } else { 0 }
+    let deepest: u64 = 0
+    let sh = std.num.min<u64>(h, 32)
+    let k = lw * 5 + lh
+    for i in 0..levels.len() {
+        let v = levels[i].to_i32()
+        if v != 0 {
+            let place = e.scans[k].at[i].to_u64()
+            let a = (v.abs() * steps[if i == 0 { 0 } else { 1 }]) >> shift
+            e.coefs[place] = if v < 0 { -a } else { a }
+            deepest = std.num.max<u64>(deepest, place % sh)
+        }
+    }
+    let (across, down) = KINDS[kind]
+    inverse(e.coefs, lw, lh, across, down, deepest + 1, mut e.room, mut e.planes[p].rec, at, stride)
+    for i in 0..levels.len() { e.coefs[e.scans[k].at[i]] = 0 }
+}
+
+@inline(always)
+priv fn steps_of(e: view Encoder) -> [i32; 2] { [DC_STEPS[e.index.to_u64()].to_i32(), AC_STEPS[e.index.to_u64()].to_i32()] }
+
+priv fn mode_bits(e: view Encoder, group: u64, mode: u64, turn: i32, turns: bool) -> f32 {
+    e.costs.bits[group + mode] + (if turns && is_angle(mode) { e.costs.bits[C_ANGLE_DELTA + (mode - 1) * 7 + (turn + 3).to_u64()] } else { 0.0 })
+}
+
+/// A way to code a block's brightness, and where its waves are.
+@derive(Copy)
+struct Way { cost: f32, mode: u64, turn: i32, kind: u64, bits: f32, error: f32, room: u64 }
+
+/// Tries a block of one shape, leaves the best way to code it in `e.blocks` and `e.levels`, and returns its cost.
+@overflow(wrap)
+priv fn try_block(mut e: Encoder, x: u64, y: u64, lw: u64, lh: u64) -> f32 {
+    let uw = 1u64 << lw
+    let uh = 1u64 << lh
+    let w = uw * 4
+    let h = uh * 4
+    let at = y * 4 * e.planes[0].stride + x * 4
+    let turns = lw + lh > 1
+    let group = C_KFYM + (MODE_GROUPS[e.seen[x]] * 5 + MODE_GROUPS[e.seen[left_of(e, SEEN_MODE, y)]]) * 13
+    let sides = gather(mut e, 0, x, y, uw, uh, false)
+    // The most promising few, by roughness.
+    let few: [(f32, u64, i32); 8] = [(1.0e30, 0, 0); 8]
+    let rough = e.lambda.sqrt() * 0.7
+    // Those that looked best before the squares around were done, and the best one turned a little.
+    let picks = e.picks[pick_at(x, y, lw, lh)]
+    for k in 0..5u64 {
+        let (mode, turn) = picks[k]
+        predict(mode, turn, e.edge, w, h, sides, mut e.guess)
+        rank(mut few, 3, (roughness(mut e, at, w, h) + rough * mode_bits(e, group, mode, turn, turns), mode, turn))
+    }
+    let (_, base, middle) = few[0]
+    if turns && is_angle(base) {
+        for t in 0..2u64 {
+            let turn = middle + (if t == 0 { -1 } else { 1 })
+            if turn.abs() > 3 { continue }
+            predict(base, turn, e.edge, w, h, sides, mut e.guess)
+            rank(mut few, 3, (roughness(mut e, at, w, h) + rough * mode_bits(e, group, base, turn, turns), base, turn))
+        }
+    }
+    let (none, sign) = level_odds(e, 0, x, y, lw, lh)
+    let b = Block { x, y, lw, lh, mode: 0, turn: 0, chroma: e.planes.len() > 1 && (lw > 0 || x & 1 == 1) && (lh > 0 || y & 1 == 1), cmode: 0, cturn: 0, alpha: [0, 0], skip: true, kind: 1, ends: [0, 0, 0] }
+    let best_j: f32 = 1.0e30
+    let small = lw < 3 && lh < 3
+    // Every way is judged by its waves, and the best few of them by their real levels.
+    let ways: [Way; 4] = [Way { cost: 1.0e30, mode: 0, turn: 0, kind: 1, bits: 0.0, error: 0.0, room: 0 }; 4]
+    for i in 0..4u64 { ways[i].room = i }
+    for f in 0..3u64 {
+        let (_, mode, turn) = few[f]
+        if few[f].0 > 1.0e29 { break }
+        predict(mode, turn, e.edge, w, h, sides, mut e.guess)
+        let error = differ(mut e, 0, at, w, h)
+        let bits = mode_bits(e, group, mode, turn, turns)
+        for kind in 1..(if small { 5u64 } else { 2 }) {
+            let (across, down) = KINDS[kind]
+            forward(e.diff, lw, lh, across, down, e.waves, mut e.room, mut e.wave)
+            let extra = if small { e.costs.bits[C_TXTP_INTRA2 + (std.num.min<u64>(lw, lh) * 13 + mode) * 5 + kind] } else { 0.0 }
+            let cost = error - estimate(e.wave, std.num.min<u64>(w, 32) * std.num.min<u64>(h, 32), e.quants[0]) + e.lambda * (bits + extra)
+            let i: u64 = 4
+            let spare = ways[3].room
+            while i > 0 && ways[i - 1].cost > cost {
+                if i < 4 { ways[i] = ways[i - 1] }
+                i -= 1
+            }
+            if i < 4 {
+                ways[i] = Way { cost, mode, turn, kind, bits: bits + extra, error, room: spare }
+                std.mem.swap(mut e.wave, mut e.tried[spare])
+            }
+        }
+    }
+    for i in 0..4u64 {
+        let way = ways[i]
+        if way.cost > 1.0e29 { break }
+        let c = choose(e.tried[way.room], e.scans[lw * 5 + lh], e.costs, lw, lh, 0, e.quants[0], sign, mut e.near, mut e.trial)
+        let j = way.error - c.gain + e.lambda * (way.bits + (if c.end == 0 { e.costs.bits[none + 1] } else { c.bits + e.costs.bits[none] }))
+        if j < best_j {
+            best_j = j
+            b.mode = way.mode
+            b.turn = way.turn
+            b.kind = if c.end == 0 { 1 } else { way.kind }
+            b.ends[0] = c.end
+            std.mem.swap(mut e.trial, mut e.best)
+        }
+    }
+    predict(b.mode, b.turn, e.edge, w, h, sides, mut e.guess)
+    let start = e.levels.len()
+    for i in 0..b.ends[0] { e.levels.push(e.best[i]) }
+    let steps = steps_of(e)
+    let guess = std.mem.take(mut e.guess)
+    let levels = std.mem.take(mut e.best)
+    finish(mut e, 0, at, lw, lh, b.kind, guess, levels[0..b.ends[0]], steps)
+    e.guess = guess
+    e.best = levels
+    let marks: [u8; 3] = [level_mark(e.levels.view_of()[start..e.levels.len()]), 0x40, 0x40]
+    if b.chroma { best_j += try_chroma(mut e, mut b, mut marks) }
+    b.skip = b.ends[0] + b.ends[1] + b.ends[2] == 0
+    let ctx = (e.seen[SEEN_SKIP * e.wide + x] + e.seen[left_of(e, SEEN_SKIP, y)]).to_u64()
+    best_j += e.lambda * e.costs.bits[C_SKIP_FLAG + ctx * 2 + (if b.skip { 1 } else { 0 })]
+    if b.skip { best_j -= e.lambda * e.costs.bits[none + 1] }
+    settle(mut e, b, marks)
+    e.blocks.push(b)
+    best_j
+}
+
+priv fn rank(mut few: [(f32, u64, i32); 8], n: u64, item: (f32, u64, i32)) {
+    let i = n
+    while i > 0 && few[i - 1].0 > item.0 {
+        if i < n { few[i] = few[i - 1] }
+        i -= 1
+    }
+    if i < n { few[i] = item }
+}
+
+/// How bright each place under a block's colour is against the rest, in 8ths.
+@overflow(wrap)
+priv fn luma_shape(mut e: Encoder, x: u64, y: u64, w: u64, h: u64) {
+    let stride = e.planes[0].stride
+    let at = y * 4 * stride + x * 4
+    let sum: i32 = 0
+    for j in 0..h {
+        for i in 0..w {
+            let p = at + 2 * j * stride + 2 * i
+            let v = (e.planes[0].rec[p].to_i32() + e.planes[0].rec[p + 1].to_i32() + e.planes[0].rec[p + stride].to_i32() + e.planes[0].rec[p + stride + 1].to_i32()) * 2
+            e.ac[j * GUESS + i] = v
+            sum += v
+        }
+    }
+    let n = w * h
+    let middle = (sum + (n / 2).to_i32()) >> n.trailing_zeros().to_i32()
+    for j in 0..h { for i in 0..w { e.ac[j * GUESS + i] -= middle } }
+}
+
+/// Finds the best colour for `b`, whose brightness is done.
+@overflow(wrap)
+priv fn try_chroma(mut e: Encoder, mut b: Block, mut marks: [u8; 3]) -> f32 {
+    let x = b.x & ~1u64
+    let y = b.y & ~1u64
+    let lw = std.num.max<u64>(b.lw, 1)
+    let lh = std.num.max<u64>(b.lh, 1)
+    let w = 2u64 << lw
+    let h = 2u64 << lh
+    let stride = e.planes[1].stride
+    let at = y * 2 * stride + x * 2
+    let turns = b.lw + b.lh > 1
+    let follows = b.lw < 4 && b.lh < 4
+    let group = if follows { C_UV_MODE + 13 * 13 + b.mode * 14 } else { C_UV_MODE + b.mode * 13 }
+    let modes: [u64; 6] = [DC, CFL, b.mode, 9, PAETH, 1]
+    let best_j: f32 = 1.0e30
+    let start = e.levels.len()
+    let weight = COLOUR
+    if follows { luma_shape(mut e, x, y, w, h) }
+    let odds = [level_odds(e, 1, x, y, lw, lh), level_odds(e, 2, x, y, lw, lh)]
+    for m in 0..5u64 {
+        let mode = modes[m]
+        if m > 1 && mode == DC || m > 2 && mode == b.mode || mode == CFL && !follows { continue }
+        let turn: i32 = if m == 2 { b.turn } else { 0 }
+        let alpha: [i32; 2] = [0, 0]
+        let j = e.lambda * mode_bits(e, group, mode, turn, turns)
+        let ends: [u64; 2] = [0, 0]
+        let kind: u64 = if lw > 3 || lh > 3 { 1 } else { CHROMA_KINDS[mode] }
+        e.second.clear()
+        for p in 1..3u64 {
+            let sides = gather(mut e, p, x, y, 1 << lw, 1 << lh, false)
+            predict(mode, turn, e.edge, w, h, sides, mut e.guess)
+            let error = differ(mut e, p, at, w, h)
+            if mode == CFL {
+                let top: f32 = 0.0
+                let size: f32 = 0.0
+                for v in 0..h { for u in 0..w { let a = e.ac[v * GUESS + u].to_f32(); top += e.diff[v * GUESS + u] * a; size += a * a } }
+                let a = std.num.clamp<i32>(std.f32.round(64.0 * top / (size + 1.0)).to_i32(), -16, 16)
+                alpha[p - 1] = a
+                if a != 0 { follow_luma(a, e.ac, w, h, mut e.guess); error = differ(mut e, p, at, w, h) }
+            }
+            let (none, sign) = odds[p - 1]
+            let c = attempt(mut e, p, lw - 1, lh - 1, kind, sign)
+            for i in 0..c.end { e.second.push(e.trial[i]) }
+            ends[p - 1] = c.end
+            j += (error - c.gain) * weight + e.lambda * (if c.end == 0 { e.costs.bits[none + 1] } else { c.bits + e.costs.bits[none] })
+            if j > best_j { break }
+        }
+        if mode == CFL {
+            if alpha[0] == 0 && alpha[1] == 0 { continue }
+            j += e.lambda * alpha_bits(e, alpha)
+        }
+        if j < best_j {
+            best_j = j
+            b.cmode = mode
+            b.cturn = turn
+            b.alpha = alpha
+            b.ends[1] = ends[0]
+            b.ends[2] = ends[1]
+            e.levels.truncate(start)
+            for l in e.second { e.levels.push(l) }
+        }
+    }
+    let steps = steps_of(e)
+    let kind: u64 = if lw > 3 || lh > 3 { 1 } else { CHROMA_KINDS[b.cmode] }
+    let from = start
+    let levels = std.mem.take(mut e.levels)
+    let guess = std.mem.take(mut e.guess)
+    for p in 1..3u64 {
+        let sides = gather(mut e, p, x, y, 1 << lw, 1 << lh, false)
+        predict(b.cmode, b.cturn, e.edge, w, h, sides, mut guess)
+        if b.cmode == CFL && b.alpha[p - 1] != 0 { follow_luma(b.alpha[p - 1], e.ac, w, h, mut guess) }
+        let part = levels.view_of()[from..from + b.ends[p]]
+        finish(mut e, p, at, lw - 1, lh - 1, kind, guess, part, steps)
+        marks[p] = level_mark(part)
+        from += b.ends[p]
+    }
+    e.guess = guess
+    e.levels = levels
+    best_j
+}
+
+@inline(always)
+priv fn sign_of(a: i32) -> u64 { if a == 0 { 0 } else if a < 0 { 1 } else { 2 } }
+
+/// Where the odds of each colour's share of brightness are.
+priv fn alpha_odds(alpha: [i32; 2], p: u64) -> u64 { C_CFL_ALPHA + ((if alpha[p] > 0 { 3 } else { 0 }) + sign_of(alpha[1 - p])) * 16 }
+
+priv fn alpha_bits(e: view Encoder, alpha: [i32; 2]) -> f32 {
+    let bits = e.costs.bits[C_CFL_SIGN + sign_of(alpha[0]) * 3 + sign_of(alpha[1]) - 1]
+    for p in 0..2u64 { if alpha[p] != 0 { bits += e.costs.bits[alpha_odds(alpha, p) + (alpha[p].abs() - 1).to_u64()] } }
+    bits
+}
+
+/// What a place in the picture looks like to the search, to go back to.
+@derive(Copy)
+struct Mark { blocks: u64, levels: u64, parts: u64 }
+
+priv fn now(e: view Encoder) -> Mark { Mark { blocks: e.blocks.len(), levels: e.levels.len(), parts: e.parts.len() } }
+
+/// Drops what was settled between `from` and `to`, keeping what came after.
+priv fn drop_between(mut e: Encoder, from: view Mark, to: view Mark) {
+    let n = e.blocks.len()
+    for i in to.blocks..n { e.blocks[from.blocks + i - to.blocks] = e.blocks[i] }
+    e.blocks.truncate(from.blocks + n - to.blocks)
+    n = e.levels.len()
+    for i in to.levels..n { e.levels[from.levels + i - to.levels] = e.levels[i] }
+    e.levels.truncate(from.levels + n - to.levels)
+    n = e.parts.len()
+    for i in to.parts..n { e.parts[from.parts + i - to.parts] = e.parts[i] }
+    e.parts.truncate(from.parts + n - to.parts)
+}
+
+/// Copies the finished samples of a square out to `into`, or back.
+@overflow(wrap)
+priv fn swap_out(mut e: Encoder, x: u64, y: u64, l: u64, back: bool, mut kept: [u8]) {
+    let k: u64 = 0
+    for p in 0..e.planes.len() {
+        let s: u64 = if p == 0 { 2 } else { 1 }
+        let n = (1u64 << l) << s
+        let stride = e.planes[p].stride
+        let at = (y << s) * stride + (x << s)
+        for j in 0..n {
+            let from = at + j * stride
+            let _ = if back { std.slice.copy_bytes(mut e.planes[p].rec[from..from + n], kept[k..k + n]) } else { std.slice.copy_bytes(mut kept[k..k + n], e.planes[p].rec[from..from + n]) }
+            k += n
+        }
+    }
+    let n = 1u64 << l
+    for kind in 0..6u64 {
+        let a = kind * e.wide + x
+        let b = left_of(e, kind, y)
+        for i in 0..n {
+            if back { e.seen[a + i] = kept[k]; e.seen[b + i] = kept[k + 1] } else { kept[k] = e.seen[a + i]; kept[k + 1] = e.seen[b + i] }
+            k += 2
+        }
+    }
+}
+
+priv fn part_odds(e: view Encoder, x: u64, y: u64, l: u64) -> u64 {
+    let a = (e.seen[SEEN_PART * e.wide + x] >> (l - 1).to_u8()) & 1
+    let b = (e.seen[left_of(e, SEEN_PART, y)] >> (l - 1).to_u8()) & 1
+    let ctx = (a + 2 * b).to_u64()
+    C_PARTITION + (4 - l) * 40 + ctx * (if l == 1 { 4 } else { 10 })
+}
+
+/// The odds of splitting a square that hangs over the bottom (`down`) or right edge.
+@overflow(wrap)
+priv fn edge_odds(cdf: [u16], at: u64, down: bool) -> u32 {
+    let v = cdf[at..at + 9]
+    if down { v[1].to_u32() - v[4].to_u32() + v[5].to_u32() + v[8].to_u32() - v[7].to_u32() }
+    else { v[0].to_u32() - v[1].to_u32() + v[2].to_u32() - v[6].to_u32() + v[7].to_u32() - v[8].to_u32() }
+}
+
+/// Where the picks for a block of one shape at one place in its 64-pixel square are.
+@inline(always)
+@overflow(wrap)
+priv fn pick_at(x: u64, y: u64, lw: u64, lh: u64) -> u64 { ((lw * 5 + lh) * 16 + (y & 15)) * 16 + (x & 15) }
+
+/// About what a block would cost, going by the source around it.
+@overflow(wrap)
+priv fn glance(mut e: Encoder, x: u64, y: u64, lw: u64, lh: u64) -> f32 {
+    let uw = 1u64 << lw
+    let uh = 1u64 << lh
+    let w = uw * 4
+    let h = uh * 4
+    let at = y * 4 * e.planes[0].stride + x * 4
+    let group = C_KFYM
+    let sides = gather(mut e, 0, x, y, uw, uh, true)
+    let few: [(f32, u64, i32); 8] = [(1.0e30, 0, 0); 8]
+    let rough = e.lambda.sqrt() * 0.7
+    let turns = lw + lh > 1
+    for mode in 0..13u64 {
+        predict(mode, 0, e.edge, w, h, sides, mut e.guess)
+        rank(mut few, 8, (roughness(mut e, at, w, h) + rough * mode_bits(e, group, mode, 0, turns), mode, 0))
+    }
+    let base = few[0].1
+    if turns && is_angle(base) {
+        for t in 1..3i32 {
+            let turn = if t > 1 { -2 } else { 2 }
+            predict(base, turn, e.edge, w, h, sides, mut e.guess)
+            rank(mut few, 8, (roughness(mut e, at, w, h) + rough * mode_bits(e, group, base, turn, true), base, turn))
+        }
+    }
+    let place = pick_at(x, y, lw, lh)
+    for k in 0..8u64 { e.picks[place][k] = (few[k].1, few[k].2) }
+    let (_, mode, turn) = few[0]
+    predict(mode, turn, e.edge, w, h, sides, mut e.guess)
+    let error = differ(mut e, 0, at, w, h)
+    let (across, down) = KINDS[if lw < 3 && lh < 3 { CHROMA_KINDS[mode] } else { 1 }]
+    forward(e.diff, lw, lh, across, down, e.waves, mut e.room, mut e.wave)
+    error + e.lambda * (mode_bits(e, group, mode, turn, turns) + 10.0) - estimate(e.wave, std.num.min<u64>(w, 32) * std.num.min<u64>(h, 32), e.quants[0])
+}
+
+/// Looks over the ways to cut up the square of `4 << l` pixels at (`x`, `y`), notes in `e.worth` those that `search` should
+/// try, and returns about what the best costs.
+@overflow(wrap)
+priv fn plan(mut e: Encoder, x: u64, y: u64, l: u64) -> f32 {
+    if x >= e.w || y >= e.h { return 0.0 }
+    if l == 0 { return glance(mut e, x, y, 0, 0) }
+    let n = 1u64 << l
+    let half = n / 2
+    if x + n > e.w || y + n > e.h {
+        let j: f32 = 0.0
+        for k in 0..4u64 { j += plan(mut e, x + (k & 1) * half, y + (k >> 1) * half, l - 1) }
+        return j
+    }
+    let odds = C_PARTITION + (4 - l) * 40
+    let costs: [f32; 4] = [1.0e30; 4]
+    let best: f32 = 1.0e30
+    for part in [0u64, 3, 1, 2] {
+        if part == 3 && l == 1 || (part == 1 || part == 2) && l > 2 { continue }
+        let j = e.lambda * e.costs.bits[odds + part]
+        let most = best * CLOSE
+        if part == 0 { j += glance(mut e, x, y, l, l) }
+        else if part == 3 { for k in 0..4u64 { if j < most { j += plan(mut e, x + (k & 1) * half, y + (k >> 1) * half, l - 1) } } }
+        else if part == 1 { for k in 0..2u64 { if j < most { j += glance(mut e, x, y + k * half, l, l - 1) } } }
+        else { for k in 0..2u64 { if j < most { j += glance(mut e, x + k * half, y, l - 1, l) } } }
+        costs[part] = j
+        best = std.num.min<f32>(best, j)
+    }
+    let worth: u8 = 0
+    for part in 0..4u64 { if costs[part] <= best * CLOSE { worth |= 1 << part.to_u8() } }
+    e.worth[(l * 16 + (y & 15)) * 16 + (x & 15)] = worth
+    best
+}
+
+/// Finds the best way to cut up the square of `4 << l` pixels at (`x`, `y`), and returns its cost.
+@overflow(wrap)
+priv fn search(mut e: Encoder, x: u64, y: u64, l: u64) -> f32 {
+    if x >= e.w || y >= e.h { return 0.0 }
+    let n = 1u64 << l
+    let half = n / 2
+    if l == 0 { return try_block(mut e, x, y, 0, 0) }
+    if x + n > e.w || y + n > e.h {
+        e.parts.push(3)
+        let j: f32 = 0.0
+        for k in 0..4u64 { j += search(mut e, x + (k & 1) * half, y + (k >> 1) * half, l - 1) }
+        return j
+    }
+    let odds = part_odds(e, x, y, l)
+    let from = now(e)
+    let kept = std.mem.take(mut e.keep[l])
+    let before = std.mem.take(mut e.keep[l + 5])
+    swap_out(mut e, x, y, l, false, mut before)
+    let best: f32 = 1.0e30
+    let last: u64 = 9
+    let won: u64 = 9
+    let worth = e.worth[(l * 16 + (y & 15)) * 16 + (x & 15)]
+    for part in [0u64, 3, 1, 2] {
+        if (worth >> part.to_u8()) & 1 == 0 { continue }
+        if last != 9 { swap_out(mut e, x, y, l, true, mut before) }
+        let mid = now(e)
+        e.parts.push(part.to_u8())
+        let j = e.lambda * e.costs.bits[odds + part]
+        if part == 0 { j += try_block(mut e, x, y, l, l); }
+        else if part == 3 { for k in 0..4u64 { if j < best { j += search(mut e, x + (k & 1) * half, y + (k >> 1) * half, l - 1) } } }
+        else if part == 1 { for k in 0..2u64 { if j < best { j += try_block(mut e, x, y + k * half, l, l - 1) } } }
+        else { for k in 0..2u64 { if j < best { j += try_block(mut e, x + k * half, y, l - 1, l) } } }
+        last = part
+        if j < best {
+            best = j
+            won = part
+            swap_out(mut e, x, y, l, false, mut kept)
+            drop_between(mut e, from, mid)
+        } else {
+            e.blocks.truncate(mid.blocks)
+            e.levels.truncate(mid.levels)
+            e.parts.truncate(mid.parts)
+        }
+    }
+    if won != last { swap_out(mut e, x, y, l, true, mut kept) }
+    e.keep[l] = kept
+    e.keep[l + 5] = before
+    best
+}
+
+/// Codes what the search settled on, walking the same squares.
+@derive(Copy)
+struct Walk { block: u64, level: u64, part: u64, first: bool }
+
+priv fn write(mut e: Encoder, mut at: Walk, x: u64, y: u64, l: u64) {
+    if x >= e.w || y >= e.h { return }
+    if l == 0 { write_block(mut e, mut at); return }
+    let n = 1u64 << l
+    let half = n / 2
+    let part = e.parts[at.part].to_u64()
+    at.part += 1
+    let odds = part_odds(e, x, y, l)
+    let right = x + half < e.w
+    let below = y + half < e.h
+    if right && below { put(mut e.coder, mut e.cdf, odds, part, if l == 1 { 4 } else { 10 }) }
+    else if right { put_bool(mut e.coder, true, edge_odds(e.cdf, odds, true)) }
+    else if below { put_bool(mut e.coder, true, edge_odds(e.cdf, odds, false)) }
+    if part == 3 { for k in 0..4u64 { write(mut e, mut at, x + (k & 1) * half, y + (k >> 1) * half, l - 1) } }
+    else { for _ in 0..(if part == 0 { 1u64 } else { 2 }) { write_block(mut e, mut at) } }
+}
+
+priv fn write_block(mut e: Encoder, mut at: Walk) {
+    let b = e.blocks[at.block]
+    at.block += 1
+    let ctx = (e.seen[SEEN_SKIP * e.wide + b.x] + e.seen[left_of(e, SEEN_SKIP, b.y)]).to_u64()
+    put(mut e.coder, mut e.cdf, C_SKIP_FLAG + ctx * 2, if b.skip { 1 } else { 0 }, 2)
+    if at.first && !(b.lw == 4 && b.lh == 4 && b.skip) {
+        let d = (e.index - e.sent) / 4
+        let size = d.abs().to_u32()
+        put(mut e.coder, mut e.cdf, C_DELTA_Q, std.num.min<u32>(size, 3).to_u64(), 4)
+        if size > 2 {
+            let bits = 31 - (size - 1).leading_zeros()
+            put_bits(mut e.coder, bits - 1, 3)
+            put_bits(mut e.coder, size - 1 - (1 << bits), bits)
+        }
+        if size > 0 { put_bits(mut e.coder, if d < 0 { 1 } else { 0 }, 1) }
+        e.sent = e.index
+    }
+    at.first = false
+    let turns = b.lw + b.lh > 1
+    let group = C_KFYM + (MODE_GROUPS[e.seen[b.x]] * 5 + MODE_GROUPS[e.seen[left_of(e, SEEN_MODE, b.y)]]) * 13
+    put(mut e.coder, mut e.cdf, group, b.mode, 13)
+    if turns && is_angle(b.mode) { put(mut e.coder, mut e.cdf, C_ANGLE_DELTA + (b.mode - 1) * 7, (b.turn + 3).to_u64(), 7) }
+    if b.chroma {
+        if b.lw < 4 && b.lh < 4 { put(mut e.coder, mut e.cdf, C_UV_MODE + 13 * 13 + b.mode * 14, b.cmode, 14) }
+        else { put(mut e.coder, mut e.cdf, C_UV_MODE + b.mode * 13, b.cmode, 13) }
+        if b.cmode == CFL {
+            put(mut e.coder, mut e.cdf, C_CFL_SIGN, sign_of(b.alpha[0]) * 3 + sign_of(b.alpha[1]) - 1, 8)
+            for p in 0..2u64 { if b.alpha[p] != 0 { put(mut e.coder, mut e.cdf, alpha_odds(b.alpha, p), (b.alpha[p].abs() - 1).to_u64(), 16) } }
+        } else if turns && is_angle(b.cmode) { put(mut e.coder, mut e.cdf, C_ANGLE_DELTA + (b.cmode - 1) * 7, (b.cturn + 3).to_u64(), 7) }
+    }
+    let marks: [u8; 3] = [0x40, 0x40, 0x40]
+    if !b.skip {
+        for p in 0..(if b.chroma { 3u64 } else { 1 }) {
+            let x = if p == 0 { b.x } else { b.x & ~1u64 }
+            let y = if p == 0 { b.y } else { b.y & ~1u64 }
+            let lw = if p == 0 { b.lw } else { std.num.max<u64>(b.lw, 1) }
+            let lh = if p == 0 { b.lh } else { std.num.max<u64>(b.lh, 1) }
+            let (none, sign) = level_odds(e, p, x, y, lw, lh)
+            let end = b.ends[p]
+            put(mut e.coder, mut e.cdf, none, if end == 0 { 1 } else { 0 }, 2)
+            if end == 0 { continue }
+            if p == 0 && lw < 3 && lh < 3 { put(mut e.coder, mut e.cdf, C_TXTP_INTRA2 + (std.num.min<u64>(lw, lh) * 13 + b.mode) * 5, b.kind, 5) }
+            let tw = if p == 0 { lw } else { lw - 1 }
+            let th = if p == 0 { lh } else { lh - 1 }
+            let levels = e.levels.view_of()[at.level..at.level + end]
+            marks[p] = level_mark(levels)
+            put_levels(mut e.coder, mut e.cdf, levels, e.scans[tw * 5 + th], tw, th, if p == 0 { 0 } else { 1 }, sign, mut e.near)
+            at.level += end
+        }
+    }
+    settle(mut e, b, marks)
+}
+
+/// Sets the steps for a square, and what a bit is worth there.
+priv fn set_index(mut e: Encoder, index: i32) {
+    e.index = index
+    let q = AC_STEPS[index.to_u64()].to_f32() / 8.0
+    e.lambda = q * q * WORTH
+    for p in 0..3u64 {
+        let s = steps_of(e)
+        e.quants[p] = Quant { dc: s[0].to_f32() / 8.0, ac: s[1].to_f32() / 8.0, lambda: if p == 0 { e.lambda } else { e.lambda / COLOUR } }
+    }
+}
+
+/// How busy the 8x8 squares of a 64-pixel square are: the mean of the logs of their variances.
+@overflow(wrap)
+priv fn busyness(e: view Encoder, x: u64, y: u64) -> f32 {
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    let stride = e.planes[0].stride
+    for j in 0..8u64 {
+        for i in 0..8u64 {
+            if x + 2 * i >= e.w || y + 2 * j >= e.h { continue }
+            let at = (y + 2 * j) * 4 * stride + (x + 2 * i) * 4
+            let total: u32 = 0
+            let squares: u32 = 0
+            for v in 0..8u64 { for u in 0..8u64 { let s = e.planes[0].src[at + v * stride + u].to_u32(); total += s; squares += s * s } }
+            sum += std.f32.log2(1.0 + ((squares * 64 - total * total).to_f32() / 4096.0))
+            count += 1.0
+        }
+    }
+    sum / count
+}
+
+/// The sum of how busy the squares are, and their number.
+fn busy_sum(e: view Encoder) -> (f32, f32) {
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    let y: u64 = 0
+    while y < e.h {
+        let x: u64 = 0
+        while x < e.w { sum += busyness(e, x, y); count += 1.0; x += 16 }
+        y += 16
+    }
+    (sum, count)
+}
+
+/// Codes the picture. `usual` is how busy the squares of the whole image are on average.
+fn encode_tile(mut e: Encoder, usual: f32) -> Vec<u8> {
+    let base = e.index
+    let y: u64 = 0
+    while y < e.h {
+        for i in 6 * e.wide..e.seen.len() { e.seen[i] = if i >= 6 * e.wide + 48 { 0x40 } else { 0 } }
+        let x: u64 = 0
+        while x < e.w {
+            let by = std.num.clamp<f32>((busyness(e, x, y) - usual) * EASE, -40.0, 40.0)
+            // A square can only say how many fours its step number is from the last one's.
+            let odd = base & 3
+            set_index(mut e, std.num.clamp<i32>(base + std.f32.round(by / 4.0).to_i32() * 4, if odd == 0 { 4 } else { odd }, 252 + odd))
+            e.costs.refresh(e.cdf)
+            e.blocks.clear()
+            e.levels.clear()
+            e.parts.clear()
+            let before: [u8; 192] = [0; 192]
+            for kind in 0..6u64 { for i in 0..16u64 { before[kind * 32 + i] = e.seen[kind * e.wide + x + i]; before[kind * 32 + 16 + i] = e.seen[left_of(e, kind, i)] } }
+            let _ = plan(mut e, x, y, 4)
+            let _ = search(mut e, x, y, 4)
+            // Back to what neighbours showed before the square.
+            for kind in 0..6u64 { for i in 0..16u64 { e.seen[kind * e.wide + x + i] = before[kind * 32 + i]; let l = left_of(e, kind, i); e.seen[l] = before[kind * 32 + 16 + i] } }
+            let walk = Walk { block: 0, level: 0, part: 0, first: true }
+            write(mut e, mut walk, x, y, 4)
+            x += 16
+        }
+        y += 16
+    }
+    std.mem.replace(mut e.coder, Coder.new()).finish()
+}
+
+/// Starts from planes that are padded to whole 64-pixel squares. `w` and `h` are in units of 4 pixels, and even.
+fn Encoder.new(move planes: Vec<Plane>, w: u64, h: u64, base: i32) -> Encoder {
+    let cdf: Vec<u16> = []
+    let set: u64 = if base <= 20 { 0 } else if base <= 60 { 1 } else if base <= 120 { 2 } else { 3 }
+    for i in 0..COEF_LEN { cdf.push(COEF_CDFS[set * COEF_LEN + i]) }
+    for v in MODE_CDFS { cdf.push(v) }
+    let scans: Vec<Scan> = []
+    for i in 0..25u64 { scans.push(Scan.new(i / 5, i % 5)) }
+    let wide = ((w + 15) & ~15u64) + 16
+    let seen: Vec<u8> = Vec.filled(6 * (wide + 16), 0)
+    for i in 3 * wide..6 * wide { seen[i] = 0x40 }
+    let keep: Vec<Vec<u8>> = []
+    for _ in 0..10u64 { keep.push(Vec.filled(64 * 64 * 3 / 2 + 192, 0)) }
+    let tried: Vec<Vec<f32>> = []
+    for _ in 0..4u64 { tried.push(Vec.filled(1024, 0.0)) }
+    let none = Quant { dc: 1.0, ac: 1.0, lambda: 0.0 }
+    Encoder {
+        planes: move planes, w, h, cdf: move cdf, costs: Costs.new(), coder: Coder.new(), scans: move scans, waves: Waves.new(), seen: move seen, wide,
+        index: base, sent: base, quants: [none, none, none], lambda: 0.0, blocks: [], levels: [], parts: [],
+        near: Vec.filled(PAD * PAD, 0), edge: Vec.filled(280, 0), guess: Vec.filled(4160, 0), diff: Vec.filled(4160, 0.0),
+        wave: Vec.filled(1024, 0.0), trial: Vec.filled(1024, 0), best: Vec.filled(1024, 0), coefs: Vec.filled(1024, 0), ac: Vec.filled(2048, 0), second: [], room: Room.new(), tried: move tried, keep: move keep, worth: Vec.filled(1280, 0), picks: Vec.filled(6400, [(0, 0); 8]),
+    }
+}
