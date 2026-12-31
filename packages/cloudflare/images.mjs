@@ -1,5 +1,6 @@
 import { readBody } from './body.mjs';
-import { acceptsWebp, checkWidths, readOptions, validImageName, variantKey } from '@micrograph/core/internal/address';
+import { invalidate, persistent, state } from './management.mjs';
+import { lifetime, linkAllowed, acceptsWebp, checkWidths, readOptions, validImageName, variantKey } from '@micrograph/core/internal/address';
 
 const MAX_BYTES = 25 * 1024 * 1024;
 const YEAR = 365 * 24 * 60 * 60;
@@ -34,9 +35,32 @@ export function createImages(resize, options = {}, source) {
     key: () => '',
     get: (name, env) => env[bucket].get(name),
   };
+  const { private: restricted = false, maxUrlLifetime, management, persist = false } = options;
+  const maximum = maxUrlLifetime === undefined ? undefined : lifetime(maxUrlLifetime);
+  if ((restricted || maximum) && !signingKeyBinding) throw new TypeError('Private links require signingKeyBinding');
+  if (management !== undefined && (typeof management !== 'string' || !management || management === bucket)) {
+    throw new TypeError('management needs a separate R2 binding');
+  }
+  if (persist && (!management || !maxAge || !signingKeyBinding)) throw new TypeError('persist requires management, signed URLs and caching');
+
+  function store(env) {
+    if (!management || !env[management] || env[management] === env[bucket]) throw Error('Missing dedicated management bucket');
+    return env[management];
+  }
+
+  async function update(name, env, purge, revoke) {
+    if (!validImageName(name)) throw new TypeError('Invalid image name');
+    if (revoke && !signingKeyBinding) throw new TypeError('Revocation requires signed URLs');
+    await invalidate(store(env), name, purge, revoke);
+  }
+
   const widths = checkWidths(askedWidths);
   const base = path.replace(/\/+$/, '') + '/';
-  return { fetch, cached: { fetch: produce } };
+  return {
+    fetch, cached: { fetch: produce },
+    purge: (name, env, { revoke = false } = {}) => update(name, env, true, revoke),
+    revoke: (name, env) => update(name, env, false, true),
+  };
 
   async function fetch(request, env, ctx) {
     const asked = await read(request, env);
@@ -60,6 +84,7 @@ export function createImages(resize, options = {}, source) {
       return response;
     }
     response = new Response(request.method === 'HEAD' ? null : response.body, response);
+    if (asked.private) response.headers.set('cache-control', 'private, no-store');
     // Added after caching, where each format already has its own key.
     response.headers.set('x-result-cache', hit ? 'HIT' : 'MISS');
     if (hit) for (const name of RESIZE_HEADERS) response.headers.delete(name);
@@ -91,14 +116,16 @@ export function createImages(resize, options = {}, source) {
       url.hostname = host;
       return Response.redirect(url.href, 301);
     }
-    if (signingKeyBinding && !await isSigned(url, env[signingKeyBinding])) return new Response('Bad signature', { status: 403 });
+    if (signingKeyBinding && !await isSigned(url, env[signingKeyBinding])) return new Response('Bad signature', { status: 403, headers: { 'cache-control': 'no-store' } });
     let name;
     try {
       name = decodeURIComponent(url.pathname.slice(base.length));
     } catch {
       return new Response('Bad image name', { status: 400 });
     }
-    if (s3 && !validImageName(name)) return new Response('No such image', { status: 404 });
+    if ((s3 || management) && !validImageName(name)) return new Response('No such image', { status: 404 });
+    const denied = () => new Response('Invalid or expired link', { status: 403, headers: { 'cache-control': 'no-store' } });
+    if (signingKeyBinding && !linkAllowed(url.searchParams, restricted, maximum)) return denied();
     const options = readOptions(url.searchParams, { widths, auto: true });
     if (!options) return new Response('Bad size, dpr, quality, format, fit or position', { status: 400 });
     const version = url.searchParams.get('v') ?? '';
@@ -109,12 +136,24 @@ export function createImages(resize, options = {}, source) {
     // Built from what the options mean, so extra parameters or another order can't force a new resize.
     const variant = variantKey(options);
     if (version) variant.set('v', version);
+    let current;
+    if (management) {
+      try {
+        current = await state(store(env), name);
+      } catch {
+        return new Response('Image state unavailable', { status: 503, headers: { 'cache-control': 'no-store' } });
+      }
+      if (current.revoked && (!signingKeyBinding || !linkAllowed(url.searchParams, true, maximum, current.revoked))) return denied();
+      variant.set('generation', current.generation);
+    }
     const origin = source.key(env);
     if (origin) variant.set('storage', origin);
     const address = `${url.origin}${base}${encodeURIComponent(name)}`;
     // An original is kept under its version, so that a new version reads the new image.
-    const originalKey = `${address}?original${version && '&v=' + encodeURIComponent(version)}${origin && '&storage=' + encodeURIComponent(origin)}`;
-    return { name, options, version, negotiated, key: `${address}?${variant}`, originalKey };
+    let originalKey = `${address}?original${version && '&v=' + encodeURIComponent(version)}${origin && '&storage=' + encodeURIComponent(origin)}`;
+    if (current) originalKey += '&generation=' + current.generation;
+    const noStore = signingKeyBinding && (management || url.searchParams.has('exp'));
+    return { name, options, version, negotiated, private: noStore, state: current, key: `${address}?${variant}`, originalKey };
   }
 
   // The original's bytes and when they left the bucket, or a response that says why there are none.
@@ -169,6 +208,11 @@ export function createImages(resize, options = {}, source) {
   }
 
   async function make(asked, request, env, ctx) {
+    if (persist && asked.version) return persistent(store(env), asked, () => generate(asked, request, env, ctx));
+    return generate(asked, request, env, ctx);
+  }
+
+  async function generate(asked, request, env, ctx) {
     if (env[limiter]) {
       const { success } = await env[limiter].limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' });
       if (!success) return new Response('Too many new sizes. Wait a minute and try again.', { status: 429 });

@@ -114,3 +114,27 @@ export function variantKey({ size, width, height, dpr, fit = 'inside', position 
   if (fit === 'cover') key.set('position', position === 'smart' ? position : position.join(','));
   return key;
 }
+
+// Durations are seconds unless a suffix is supplied. Reject accidental fractions and zero.
+export function lifetime(value) {
+  if (typeof value === 'string') {
+    const match = /^([1-9]\d*)([smhd])$/.exec(value);
+    value = match && Number(match[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 })[match[2]];
+  }
+  if (!Number.isSafeInteger(value) || value <= 0 || value > Number.MAX_SAFE_INTEGER / 2) {
+    throw new RangeError('Expected a positive lifetime in seconds or a duration such as 24h');
+  }
+  return value;
+}
+
+// Call only after signature verification. Legacy signatures have neither time field.
+export function linkAllowed(query, required, maximum, revoked = 0) {
+  if (!query.has('iat') && !query.has('exp')) return !required && !maximum && !revoked;
+  const issued = query.getAll('iat'), expires = query.getAll('exp');
+  if (issued.length !== 1 || expires.length !== 1) return false;
+  const start = Number(issued[0]), end = Number(expires[0]);
+  const now = Math.floor(Date.now() / 1000);
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
+    String(start) === issued[0] && String(end) === expires[0] &&
+    start > revoked && start <= now && now < end && (!maximum || end - start <= maximum);
+}
