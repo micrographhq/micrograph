@@ -1,0 +1,7 @@
+/// Scores how likely an image is to be explicit, exported to WebAssembly.
+Package {
+    name: "moderation"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["moderation_*"] }
+}

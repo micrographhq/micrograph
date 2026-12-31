@@ -1,0 +1,30 @@
+{
+  "name": "@micrograph/moderation",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Experimental check for explicit images, small enough for a browser",
+  "keywords": ["image", "moderation", "nsfw", "wasm", "micrograph"],
+  "license": "MIT AND Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/micrographhq/micrograph.git",
+    "directory": "packages/moderation"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./moderation.wasm": "./moderation.wasm",
+    "./model.bin": "./model.bin"
+  },
+  "files": ["index.mjs", "index.d.mts", "moderation.wasm", "model.bin", "LICENSE-APACHE", "LICENSE-blood", "THIRD-PARTY-NOTICES.md"],
+  "scripts": {
+    "build": "sh build.sh"
+  },
+  "peerDependencies": {
+    "@micrograph/core": "^0.7.0"
+  }
+}

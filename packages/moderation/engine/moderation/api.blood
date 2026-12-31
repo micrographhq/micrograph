@@ -1,0 +1,23 @@
+namespace moderation
+
+/// Images are made about 448 pixels a side before they come here, so a much larger one is a mistake.
+priv const MOST: u64 = 1024
+
+/// Unpacks a model file and sets `handle[0]` for it. Returns 0, or -2 for a damaged file.
+@export("moderation_open")
+pub fn c_open(bytes: [u8], mut handle: [u64]) -> i32 {
+    let .Some(m) = Model.read(bytes) else { return -2 }
+    handle[0] = std.hot.box_new(move m)
+    0
+}
+
+/// Writes how likely a PNG is to be explicit, from 0 to 1, to `out[0]`. Returns 0, or -2 if it can't be read.
+@export("moderation_check")
+pub fn c_check(handle: u64, png: [u8], mut out: [f32]) -> i32 {
+    let .Some(p) = read_png(png, MOST) else { return -2 }
+    let x = square(p)
+    let m = std.hot.box_take<Model>(handle)
+    out[0] = score(m, x)
+    std.hot.box_put(handle, move m)
+    0
+}

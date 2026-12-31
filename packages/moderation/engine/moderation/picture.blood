@@ -1,0 +1,91 @@
+namespace moderation
+
+/// An RGB image, from the top left.
+struct Picture { width: u64, height: u64, rgb: Vec<u8> }
+
+priv fn u32_at(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
+}
+
+/// Reads a PNG as Micrograph writes them, with 8-bit RGB or RGBA and not interlaced, on white where it is not opaque.
+/// Nothing for any other file, or one over `most` pixels a side.
+fn read_png(b: [u8], most: u64) -> Option<Picture> {
+    if b.len() < 33 || !b[0..8].eq(b"\x89PNG\r\n\x1a\n") || !b[12..16].eq(b"IHDR") { return .None }
+    let width = u32_at(b, 16)
+    let height = u32_at(b, 20)
+    let parts: u64 = if b[25] == 2 { 3 } else { 4 }
+    if width == 0 || height == 0 || width > most || height > most { return .None }
+    if b[24] != 8 || (b[25] != 2 && b[25] != 6) || b[28] != 0 { return .None }
+    let packed: Vec<u8> = []
+    let at: u64 = 8
+    while at + 12 <= b.len() {
+        let size = u32_at(b, at)
+        if size > b.len() - at - 12 { return .None }
+        if b[at + 4..at + 8].eq(b"IDAT") { packed.push_bytes(b[at + 8..at + 8 + size]) }
+        at += size + 12
+    }
+    if packed.len() < 2 { return .None }
+    let stride = width * parts
+    let size = (stride + 1) * height
+    let rows: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: size, size_hint: size }
+    let result: Result<u64, std.compress.deflate.Error> = try { .Ok(std.compress.deflate.inflate_into(packed[2..packed.len()], options, mut rows)?) } catch { err => .Err(err) }
+    let .Ok(written) = result else { return .None }
+    if written != size { return .None }
+    let rgb: Vec<u8> = Vec.with_capacity(width * height * 3)
+    for y in 0..height {
+        let from = y * (stride + 1)
+        let filter = rows[from]
+        if filter > 4 { return .None }
+        for x in 0..stride {
+            let here = from + 1 + x
+            let left = if x >= parts { rows[here - parts].to_u32() } else { 0 }
+            let up = if y > 0 { rows[here - stride - 1].to_u32() } else { 0 }
+            let corner = if x >= parts && y > 0 { rows[here - stride - 1 - parts].to_u32() } else { 0 }
+            let guess = match filter { 0 => 0, 1 => left, 2 => up, 3 => (left + up) / 2, _ => nearest(left, up, corner) }
+            rows[here] = ((rows[here].to_u32() + guess) & 255).to_u8()
+        }
+        for x in 0..width {
+            let p = from + 1 + x * parts
+            let alpha = if parts == 4 { rows[p + 3].to_u32() } else { 255 }
+            for c in 0..3u64 { rgb.push(((rows[p + c].to_u32() * alpha + 255 * (255 - alpha) + 127) / 255).to_u8()) }
+        }
+    }
+    .Some(Picture { width, height, rgb: move rgb })
+}
+
+/// Whichever of a PNG pixel's neighbours is nearest to `left + up - corner`.
+priv fn nearest(left: u32, up: u32, corner: u32) -> u32 {
+    let goal = left.to_i32() + up.to_i32() - corner.to_i32()
+    let a = (goal - left.to_i32()).abs()
+    let b = (goal - up.to_i32()).abs()
+    let c = (goal - corner.to_i32()).abs()
+    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+}
+
+/// Where output pixel `i` of `SIDE` lies among `from`: the pixels around it, and how far it is towards the second.
+priv fn between(i: u64, from: u64) -> (u64, u64, f32) {
+    let at = i * (from - 1)
+    let first = at / (SIDE - 1)
+    (first, std.num.min<u64>(first + 1, from - 1), (at % (SIDE - 1)).to_f32() / (SIDE - 1).to_f32())
+}
+
+/// Stretches or squeezes an RGB image to the network's square, from -1 to 1.
+fn square(p: view Picture) -> Vec<f32> {
+    let rgb: [u8] = p.rgb
+    let out: Vec<f32> = Vec.with_capacity(SIDE * SIDE * 3)
+    for y in 0..SIDE {
+        let (above, below, down) = between(y, p.height)
+        for x in 0..SIDE {
+            let (left, right, across) = between(x, p.width)
+            for c in 0..3u64 {
+                let a = rgb[(above * p.width + left) * 3 + c].to_f32()
+                let b = rgb[(below * p.width + left) * 3 + c].to_f32()
+                let top = a + (rgb[(above * p.width + right) * 3 + c].to_f32() - a) * across
+                let bottom = b + (rgb[(below * p.width + right) * 3 + c].to_f32() - b) * across
+                out.push((top + (bottom - top) * down) / 127.5 - 1.0)
+            }
+        }
+    }
+    out
+}
