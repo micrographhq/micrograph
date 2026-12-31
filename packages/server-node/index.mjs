@@ -50,7 +50,7 @@ export async function createImageServer({
   const takeTurn = createTurns(threads * 2, MAX_WAIT, busy);
   const takeCheck = createTurns(MAX_CHECKS, MAX_WAIT, busy);
   const making = new Map(); // by key, so that requests for the same result wait for one resize
-  return { handler, close, engine: engine.kind, nativeError: engine.nativeError };
+  return { handler, close, [Symbol.asyncDispose]: close, engine: engine.kind, nativeError: engine.nativeError };
 
   async function close() {
     await Promise.allSettled([...making.values()].map(({ result }) => result));

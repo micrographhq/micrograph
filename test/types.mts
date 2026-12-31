@@ -24,3 +24,9 @@ engine.variants(bytes, [{ format: 'blurhash', size: 400 }]);
 engine.thumbnail(bytes, { format: 'blurhash' });
 // @ts-expect-error a string has no bytes
 const wrong: Uint8Array = hash;
+
+async function disposePool() {
+  await using owned = createPool();
+  await owned.inspect(bytes);
+}
+void disposePool;

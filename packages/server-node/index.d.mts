@@ -42,6 +42,7 @@ export interface ImageServer {
   handler(request: IncomingMessage, response: ServerResponse, next?: () => void): Promise<void>;
   /** Finishes the images already asked for, then stops the threads. Close the server first. */
   close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
   /** What resizes the images. */
   engine: 'native' | 'wasm';
   /** Why 'auto' didn't pick the native engine. */

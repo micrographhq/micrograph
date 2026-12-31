@@ -72,12 +72,15 @@ export function createPool({
       }
       yield* await Promise.all(batch.map(image => submit(image, options)));
     },
-    async close() {
-      closed = true;
-      await Promise.all(jobs);
-      await Promise.all([...workers].map(worker => worker.terminate()));
-    },
+    close,
+    [Symbol.asyncDispose]: close,
   };
+
+  async function close() {
+    closed = true;
+    await Promise.all(jobs);
+    await Promise.all([...workers].map(worker => worker.terminate()));
+  }
 
   async function run(input, options, operation) {
     if (closed) throw new Error('the pool is closed');

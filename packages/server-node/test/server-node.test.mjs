@@ -412,3 +412,15 @@ test('the command serves a folder and stops when asked', { skip: process.platfor
     assert.equal((await once(run(args), 'exit'))[0], 1, args.join(' '));
   }
 });
+
+test('an image server closes automatically with await using', async t => {
+  const root = await temporary(t);
+  await copyFile(glasses, join(root, 'beach.jpg'));
+  let images;
+  {
+    await using server = await createImageServer({ root, public: true, cache: await temporary(t) });
+    images = server;
+    assert.equal(typeof server[Symbol.asyncDispose], 'function');
+  }
+  await images.close(); // idempotent after disposal
+});

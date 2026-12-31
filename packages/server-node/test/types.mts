@@ -12,3 +12,9 @@ await createImageServer({ root: 'images' });
 // @ts-expect-error not both
 await createImageServer({ root: 'images', s3: { bucket: 'images' }, public: true });
 createMicrograph({ provider: signedUrls({ signingKey: 'x' }) });
+
+async function disposeServer() {
+  await using server = await createImageServer({ root: 'images', public: true });
+  server.engine;
+}
+void disposeServer;

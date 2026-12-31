@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { getSystemErrorName } from 'node:util';
 import { createPool, release } from '@micrograph/core/node';
 import { createTurns } from './turns.mjs';
@@ -28,7 +28,7 @@ export function openEngine(threads, engine = 'auto') {
 // Fails on too old a glibc, on Alpine's musl, and on a processor without the instructions that it needs.
 function loadAddon() {
   const system = `${process.platform}-${process.arch}`;
-  const path = fileURLToPath(new URL(`./native/${system}.node`, import.meta.url));
+  const path = join(import.meta.dirname, 'native', `${system}.node`);
   if (!existsSync(path)) throw new Error(`there is no build for ${system}`);
   return createRequire(import.meta.url)(path);
 }
