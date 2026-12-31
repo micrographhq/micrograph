@@ -1,6 +1,6 @@
 // Two blood cells in the empty corners of the pages behind the resizer, drawn by the same engine/cells as the front page's.
 // They stay where they are and turn slowly until they are dragged, then spin on and slow down. Light near the mouse glows.
-import { CELL, FRAME, MEMBRANE, PIXEL, allocate, calm, cover, field, paint, start, wasm } from './field.js';
+import { CELL, FRAME, MEMBRANE, PIXEL, allocate, calm, cover, field, paint, start, wasm, yields } from './field.js';
 import { DROPLET, PART, STRAND, control, follow, here, menu, wormMenu, write } from './parts.js';
 
 const homes = [...document.querySelectorAll('.cell')]; // which the stylesheet puts clear of the text
@@ -166,7 +166,7 @@ addEventListener('pointermove', (e) => {
   wake();
 }, { passive: true });
 field.addEventListener('pointerdown', (e) => {
-  if (e.button || !e.isPrimary) return;
+  if (e.button || !e.isPrimary || yields(e.pointerType)) return;
   held = pick(e);
   if (held < 0) return;
   thrown[held] = true;
@@ -184,7 +184,7 @@ for (const type of ['pointerup', 'pointercancel']) field.addEventListener(type, 
 field.addEventListener('mousedown', (e) => { if (held >= 0) e.preventDefault(); }); // no text selection while dragging
 // A finger on a cell turns it. Anywhere else it scrolls the page as usual.
 field.addEventListener('touchstart', (e) => {
-  if (e.touches.length === 1 && pick(e.touches[0]) >= 0) e.preventDefault();
+  if (e.touches.length === 1 && !yields('touch') && pick(e.touches[0]) >= 0) e.preventDefault();
 }, { passive: false });
 document.documentElement.addEventListener('pointerleave', () => { mouse.present = false; wake(); });
 for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'focusin', 'focusout', 'scroll']) addEventListener(type, wake, { passive: true });
