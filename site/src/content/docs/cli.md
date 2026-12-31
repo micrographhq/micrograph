@@ -8,7 +8,7 @@ order: 16
 
 ## Build it
 
-Build it from the [source code](https://github.com/micrographhq/micrograph), on Linux or macOS. You need Node, [Blood](https://blood-lang.org) 0.0.24, Clang 16 or later and a C11 compiler.
+Build it from the [source code](https://github.com/micrographhq/micrograph), on Linux or macOS. You need Node, [Blood](https://blood-lang.org) 0.0.28, Clang 16 or later and a C11 compiler.
 
 ```sh
 git clone https://github.com/micrographhq/micrograph

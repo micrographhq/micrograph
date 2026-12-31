@@ -1,0 +1,8 @@
+namespace moderation
+
+test "rejects missing result slots before accessing the model" {
+    let handles: Vec<u64> = []
+    let scores: Vec<f32> = []
+    assert c_open([], mut handles) == -2
+    assert c_check(0, [1, 0, 1, 0, 0, 0, 0], 44, mut scores) == -2
+}

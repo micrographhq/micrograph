@@ -231,7 +231,7 @@ priv fn merge(mut x: Vec<f32>, mut sizes: Vec<f32>, asked: [f32], merges: u64) {
 }
 
 /// Scores an upright RGB image after resampling to the model square.
-fn score(m: view Model, rgb: [u8], width: u64, height: u64, merges: u64) -> f32 {
+priv fn score(m: view Model, rgb: [u8], width: u64, height: u64, merges: u64) -> f32 {
     let x: Vec<f32> = Vec.filled(TOKENS * WIDTH, 0.0)
     let patches: Vec<f32> = Vec.filled(ACROSS * PATCH * PATCH * 3, 0.0)
     for row in 0..ACROSS {

@@ -39,7 +39,6 @@ priv fn next_symbol(t: view SymbolTable, win: u64) -> u32 fails { image.Error } 
 }
 
 /// What a scan touches in one component.
-@derive(Copy)
 priv struct Band {
     ss: u32,
     se: u32,

@@ -1,0 +1,10 @@
+namespace thumb
+
+test "a partial request is rejected instead of dropping the last image" {
+    assert read_requests([1.0f64; 13]) is .None
+}
+
+test "streaming requires a slot for the returned handle" {
+    let handles: Vec<u64> = []
+    assert c_open([], [], mut handles) == -4
+}

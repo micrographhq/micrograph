@@ -353,6 +353,7 @@ priv fn error_code(e: image.Error) -> i32 {
 
 /// The requests in `numbers`, twelve each, or nothing if a preview is too large.
 priv fn read_requests(numbers: [f64]) -> Option<Vec<Request>> {
+    if numbers.len() % 12 != 0 { return .None }
     let requests: Vec<Request> = []
     for i in 0..numbers.len() / 12 {
         let n = numbers[i * 12..i * 12 + 12]
@@ -382,7 +383,7 @@ priv fn write_out(files: [Vec<u8>], mut lengths: [u32], mut out: [u8]) -> i32 {
 /// Resizes one image to several files, decoding it once. Each request is twelve numbers: width and height, 1 to fill that
 /// box and crop or 0 to fit inside it, plus 2 to enlarge a smaller image, the x and y to centre the crop on, quality, margin, and the format: 0 for JPEG,
 /// 1 for WebP, 2 for PNG and 3 for a small RGB preview. A negative x is a smart crop, which finds that point itself, and
-/// format 4 writes only the point, as two f64. The crop's centre goes from 0 to 1 across and down the upright
+/// format 4 writes only the point, as two f64. Format 5 returns RGB on white for moderation. The crop's centre goes from 0 to 1 across and down the upright
 /// image, or as near as its edges allow. The last four numbers are the part of the image to use: its left, top, width
 /// and height, from 0 to 1 of the upright image, or 0, 0, 1, 1 for all of it. A smart crop needs all of it. Writes the files to `out` one after the other, and their lengths to `lengths`.
 /// Returns 0, or a negative error: -1 unsupported, -2 malformed, -3 too many pixels, -4 `out` is too small,
@@ -417,6 +418,7 @@ priv fn open(bytes: [u8], move requests: Vec<Request>) -> Option<Reading> fails 
 /// of its own. Those go to `thumb_feed` next, and `thumb_finish` writes the files. Sets `handle[0]` for them.
 @export("thumb_open")
 pub fn c_open(bytes: [u8], numbers: [f64], mut handle: [u64]) -> i32 {
+    if handle.is_empty() { return -4 }
     let .Some(requests) = read_requests(numbers) else { return -1 }
     let result: Result<Option<Reading>, image.Error> = try { .Ok(open(bytes, move requests)?) } catch { err => .Err(err) }
     match move result {

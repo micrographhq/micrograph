@@ -15,7 +15,6 @@ pub const CHROMA_QUANT: [u16; 64] = [
     48, 60, 70, 70, 70, 90, 99, 99, 60, 60, 70, 80, 99, 99, 99, 99,
 ]
 
-@derive(Copy)
 pub struct EncodeTable {
     entries: [u32; 256],
 }
@@ -23,7 +22,6 @@ pub struct EncodeTable {
 /// Direct lookup for run in 0..16 and nonzero AC coefficient in -64..64:
 /// index is `(run << 7) | (coeff + 64)`, value is `(((code << size) | encoded) << 5) | (len + size)`
 /// (max `16 + 7 = 23` bits per entry; paired two-symbol update is at most `46 <= 56` bits).
-@derive(Copy)
 priv struct AcFastTable {
     entries: [u32; 2048],
 }

@@ -99,7 +99,6 @@ pub fn image_source(bytes: [u8], caps: Caps) -> Source fails { Error } {
 @derive(Copy)
 pub struct PngChunk { priv payload: u64, priv len: u64 }
 
-@derive(Copy)
 pub struct PngFrame {
     priv depth: u8,
     priv color: u8,

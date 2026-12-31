@@ -273,6 +273,7 @@ priv fn thumb_block(data: [u8], from: u64, dc: view FastTable, ac: view FastTabl
 priv const PIECE: u64 = 65536
 
 /// Where a restart interval begins, in the scan without its stuffing and in the file.
+@derive(Copy)
 pub struct Restart { at: u64, from: u64 }
 
 /// A scan's entropy-coded bytes a piece at a time, without byte stuffing and with each word swapped for [[window]].
@@ -817,7 +818,6 @@ priv fn plane_for(c: Component, meta: Metadata, t: Target, margin: u32, levels: 
         Target { step_w: fx, step_h: fy, ..t }, margin, levels)
 }
 
-@overflow(wrap)
 priv fn reduction(sx: f64, sy: f64, margin: u32) -> u64 {
     let tight = if sx < sy { sx } else { sy }
     let n: u64 = 8

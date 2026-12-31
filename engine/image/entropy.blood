@@ -3,7 +3,6 @@ namespace image.entropy
 /// Packed LSB-first canonical codes shared by the PNG residual and VP8L
 /// writers. A singleton alphabet has one length to describe, but consumes
 /// no bits per pixel. Otherwise the low nibble is the code's bit count.
-@derive(Copy)
 pub struct Codes {
     words: [u32; 280],
     single: Option<u32>,

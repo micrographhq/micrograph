@@ -10,7 +10,7 @@ struct Odds { quick: Vec<u32>, slow: Vec<u32> }
 /// Reads the packed model: a range coder, whose odds adapt as it goes.
 struct Reader { bytes: [u8], at: u64, range: u32, code: u32 }
 
-fn Reader.new(bytes: [u8]) -> Reader {
+pub fn Reader.new(bytes: [u8]) -> Reader {
     let r = Reader { bytes, at: 0, range: 0xffff_ffff, code: 0 }
     for _ in 0..4u64 { r.code = (r.code << 8) | next(mut r) }
     r
@@ -64,7 +64,7 @@ priv fn even(mut r: Reader) -> bool {
     set
 }
 
-fn number(mut r: Reader, mut odds: Odds, kind: u64) -> i32 {
+priv fn number(mut r: Reader, mut odds: Odds, kind: u64) -> i32 {
     let base = kind * CONTEXT
     let size: u64 = 0
     while size < UNARY && bit(mut r, mut odds, base + size) { size += 1 }

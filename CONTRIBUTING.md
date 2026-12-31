@@ -2,7 +2,7 @@
 
 ## Building and testing
 
-Install Blood 0.0.24 and Clang 16 or later, run `npm install` or `pnpm install`, then `npm run build`. The build ends with Binaryen's `wasm-opt`,
+Install Blood 0.0.28 and Clang 16 or later, run `npm install` or `pnpm install`, then `npm run build`. The build ends with Binaryen's `wasm-opt`,
 which makes the file about 6% smaller to download and changes no output. It leaves functions with one caller alone,
 because the huge ones that inlining makes take V8 about 50 MiB more to compile.
 
@@ -10,6 +10,20 @@ The Wasm is built for size (`--opt s`), a quarter smaller to download than `--op
 Building for size does not unroll short loops or tidy lanes that go through `to_array()` and `from_array()`, so in code that runs
 for every pixel or block, write out loops of up to eight steps, move lanes with `swizzle`, and use `@inline(always)`.
 `@inline` alone is only a hint.
+
+Check the Blood sources from the repository root with the pinned compiler. The standalone server
+has its own dependency lock and grants. Run its build on Linux before testing the staged copy.
+
+```sh
+blood check && blood lint --dead && blood test
+(cd packages/moderation/engine && blood check && blood lint --dead && blood test)
+sh server-blood/build.sh
+(cd out/server-blood && blood lint --dead && blood test)
+node server-blood/check.mjs
+```
+
+Rebuild the three Wasm files with `npm run build`, `npm run build:cells` and
+`npm --prefix packages/moderation run build`. See [the upstream notes](engine/UPSTREAM.md) for compiler upgrades.
 
 Run `npm test` with Node 22.15+ to exercise the committed Wasm, the bundled fixtures and every package in `packages/`.
 `npm run verify` is the full check. It also builds the static assets, checks types and the demo scripts, and does a dry run
@@ -200,7 +214,7 @@ free plan allows, so it needs Workers Paid.
 
 ## Native CLI
 
-With Blood 0.0.24, Clang 16+ and a C11 compiler on Linux or macOS, run from the repository root:
+With Blood 0.0.28, Clang 16+ and a C11 compiler on Linux or macOS, run from the repository root:
 
 ```sh
 npm run build:native

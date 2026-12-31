@@ -23,7 +23,7 @@ priv fn straight(v: u8, a: u8) -> u8 {
 /// PNG scanlines from upright RGB(A) or full-range JPEG planes. Sub filtering
 /// is byte-wise, so each channel only needs its previous sample.
 @overflow(wrap)
-pub fn png_output(planes: [Plane], o: u32, direct: bool, mixed: bool, profile: [u8], pixels: bool) -> Vec<u8> {
+priv fn png_output(planes: [Plane], o: u32, direct: bool, mixed: bool, profile: [u8], pixels: bool) -> Vec<u8> {
     let w = if o >= 5 { planes[0].out_h } else { planes[0].out_w }
     let h = if o >= 5 { planes[0].out_w } else { planes[0].out_h }
     let alpha = planes.len() == 4

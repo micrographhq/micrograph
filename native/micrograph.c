@@ -5,7 +5,7 @@
 #include <string.h>
 
 extern int32_t thumb_pixels(const uint8_t *, uint64_t, uint32_t, uint32_t, uint32_t, double, double, double, double);
-// Eight numbers for each output, then the lengths of the files written one after the other.
+// Twelve numbers for each output, then the lengths of the files written one after the other.
 extern int32_t thumb_make(const uint8_t *, uint64_t, const double *, uint64_t, uint32_t *, uint64_t, uint8_t *, uint64_t);
 
 static void fail(const char *message) {

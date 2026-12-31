@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds moderation.wasm. Needs Blood 0.0.24, Clang 16 or later, and `npm install` at the top of the repository.
+# Builds moderation.wasm. Needs Blood 0.0.28, Clang 16 or later, and `npm install` at the top of the repository.
 set -eu
 cd "$(dirname "$0")/engine"
 blood build moderation --emit cdylib --target wasm32-unknown-unknown --opt s --lto full -o ../moderation.wasm

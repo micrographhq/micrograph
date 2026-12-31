@@ -155,7 +155,6 @@ pub struct Frame {
 @derive(Copy)
 priv struct ComponentSpec { id: u8, h: u32, v: u32, tq: u32 }
 
-@derive(Copy)
 priv struct Sof { header: image.Header, specs: [ComponentSpec; 4] }
 
 @derive(Copy)

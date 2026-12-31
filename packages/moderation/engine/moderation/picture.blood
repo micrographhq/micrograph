@@ -8,7 +8,7 @@ priv fn between(i: u64, from: u64) -> (u64, u64, f32) {
 }
 
 /// Resizes and normalizes directly into one row of patches, in projection order.
-fn patch_row(rgb: [u8], width: u64, height: u64, row: u64, mut out: [f32]) {
+priv fn patch_row(rgb: [u8], width: u64, height: u64, row: u64, mut out: [f32]) {
     for y in row * PATCH..(row + 1) * PATCH {
         let (above, below, down) = between(y, height)
         for x in 0..SIDE {

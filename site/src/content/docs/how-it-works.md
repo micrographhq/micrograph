@@ -46,7 +46,7 @@ CMYK, RGB and other unusual JPEGs also need more. To refuse images that need too
 
 ## From Blood
 
-The [source code](https://github.com/micrographhq/micrograph) is on GitHub. A program written in Blood 0.0.24 can use the engine directly:
+The [source code](https://github.com/micrographhq/micrograph) is on GitHub. A program written in Blood 0.0.28 can use the engine directly:
 
 ```sh
 blood pkg add github:micrographhq/micrograph --branch main --path engine/image --name image
@@ -61,7 +61,7 @@ Blood records the exact commit in `package.lock`, so later changes to `main` don
 This makes a WebP that fits inside 800 x 800 pixels:
 
 ```blood
-fn small(bytes: [u8]) -> Option<Vec<Vec<u8>>> fails { image.Error } {
+pub fn small(bytes: [u8]) -> Option<Vec<Vec<u8>>> fails { image.Error } {
     thumb.make(bytes, [thumb.Request {
         width: 800, height: 800, cover: false, x: 0.5, y: 0.5, smart: false,
         area: image.jpeg.WHOLE, enlarge: false, quality: 80, margin: 100, format: .Some(.Webp),

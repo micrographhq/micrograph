@@ -6,7 +6,6 @@ namespace image
 priv const CRC_IN_WASM: bool = std.os.target() == .Wasm
 
 /// What each byte does to the checksum, by how many bytes come after it in the same step.
-@derive(Copy)
 priv struct CrcTables { by: [[u32; 256]; 16] }
 
 @overflow(wrap)
@@ -28,7 +27,6 @@ priv fn crc_tables() -> CrcTables {
 }
 
 /// The checksum of what `crc` is for, followed by `data`.
-@overflow(wrap)
 priv fn crc32_from(t: view CrcTables, crc: u32, data: [u8]) -> u32 {
     if !CRC_IN_WASM { return std.hash.crc32_from(crc, data) }
     let c = ~crc

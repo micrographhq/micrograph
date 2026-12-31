@@ -16,7 +16,7 @@ const LANES: u64 = 8
 
 /// Rounded up to fill the last panel.
 @inline(always)
-fn room(n: u64) -> u64 { (n + LANES - 1) / LANES * LANES }
+priv fn room(n: u64) -> u64 { (n + LANES - 1) / LANES * LANES }
 
 /// A layer's weights and what it adds to each output. A `dense` layer's weights are in panels: for eight outputs at a
 /// time, all inputs in order. The others have every output in order for each input.
