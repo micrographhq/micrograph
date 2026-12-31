@@ -52,7 +52,6 @@ const small = engine.thumbnail(new Uint8Array(await file.arrayBuffer()), { size:
 | Serve images | [Cloudflare](https://micrograph.dev/docs/cloudflare/) · [Node server](https://micrograph.dev/docs/server-node/) · [Responsive images](https://micrograph.dev/docs/responsive/) |
 | Build a site | [Vite](https://micrograph.dev/docs/vite/) · [React](https://micrograph.dev/docs/react/) · [Vue](https://micrograph.dev/docs/vue/) |
 | Explore other formats | [HEIC and RAW](https://micrograph.dev/docs/heic-raw/) |
-| Evaluate explicit content detection | [Experimental moderation](packages/moderation/README.md) |
 
 ## Limits
 
