@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { crc32 } from 'node:zlib';
 import { load } from '@micrograph/core';
 import { loadModerator } from '../index.mjs';
 
@@ -76,4 +77,26 @@ test('a second GIF frame prevents automatic clearance', () => {
   const limits = { clear: 1, explicit: 1 };
   assert.equal(moderator.check(single, limits).verdict, 'clear');
   assert.equal(moderator.check(twice, limits).verdict, 'unsure');
+});
+
+test('an animated WebP is never cleared, and a still one can be', async () => {
+  const limits = { clear: 1, explicit: 1 };
+  // The same picture, as the first frame of an animation and as a still image.
+  const [animated, still] = await Promise.all(['frame', 'framed'].map(name => read(`../../../test/fixtures/${name}.webp`)));
+  assert.equal(moderator.check(animated, limits).verdict, 'unsure');
+  assert.equal(moderator.check(still, limits).verdict, 'clear');
+  assert.equal(moderator.check(animated).score, moderator.check(still).score);
+});
+
+test('an animated PNG is never cleared, and a still one can be', () => {
+  const limits = { clear: 1, explicit: 1 };
+  const still = Buffer.from(engine.thumbnail(railway, { size: 64, format: 'png' }));
+  const control = Buffer.alloc(20); // says there are two frames
+  control.writeUInt32BE(8, 0);
+  control.write('acTL', 4);
+  control.writeUInt32BE(2, 8);
+  control.writeUInt32BE(crc32(control.subarray(4, 16)), 16);
+  const animated = Buffer.concat([still.subarray(0, 33), control, still.subarray(33)]); // after the header
+  assert.equal(moderator.check(still, limits).verdict, 'clear');
+  assert.equal(moderator.check(animated, limits).verdict, 'unsure');
 });
