@@ -428,3 +428,15 @@ test('private URLs require signed, bounded lifetimes even for HEAD and disk hits
   assert.equal((await get(url, { method: 'HEAD' })).status, 403);
   assert.equal((await get(sign('48h'))).status, 200);
 });
+
+test('an image server closes automatically with await using', async t => {
+  const root = await temporary(t);
+  await copyFile(glasses, join(root, 'beach.jpg'));
+  let images;
+  {
+    await using server = await createImageServer({ root, public: true, cache: await temporary(t) });
+    images = server;
+    assert.equal(typeof server[Symbol.asyncDispose], 'function');
+  }
+  await images.close(); // idempotent after disposal
+});

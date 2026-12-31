@@ -49,12 +49,10 @@ export async function openCache(path, maxBytes, root) {
       // Renamed once whole, so that nobody reads half a file.
       const unfinished = join(folder, `${key}.${randomUUID()}${UNFINISHED}`);
       try {
-        const file = await open(unfinished, 'wx', 0o600);
-        try {
+        {
+          await using file = await open(unfinished, 'wx', 0o600);
           await file.writeFile(head);
           await file.writeFile(image);
-        } finally {
-          await file.close();
         }
         await rename(unfinished, fileOf(key));
       } catch (error) {

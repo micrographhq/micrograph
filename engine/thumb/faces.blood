@@ -6,7 +6,7 @@ namespace thumb
 /// The window the table was made for, in pixels each way.
 priv const WINDOW: u64 = 20
 /// How much smaller the image gets each time.
-priv const STEP: f64 = 1.2
+priv const STEP: f64 = 1.15
 /// A face sets off several windows close together. Fewer than this are chance.
 priv const LEAST: u32 = 3
 
@@ -102,13 +102,23 @@ priv struct Face { x: f64, y: f64, size: f64, count: u32 }
 priv fn gather(mut groups: Vec<Face>, x: f64, y: f64, size: f64) {
     for g in mut groups {
         let n = g.count.to_f64()
-        let near = 0.2 * std.num.min<f64>(size, g.size / n)
+        let near = 0.25 * std.num.min<f64>(size, g.size / n)
         if std.f64.abs(g.x / n - x) <= near && std.f64.abs(g.y / n - y) <= near && std.f64.abs(g.size / n - size) <= near {
             g.x += x; g.y += y; g.size += size; g.count += 1
             return
         }
     }
     groups.push(Face { x, y, size, count: 1 })
+}
+
+@overflow(wrap)
+priv fn hit(sums: [u32], squares: [u32], stride: u64, x: u64, y: u64, all: [Stage]) -> bool {
+    let from = y * stride + x
+    let inside = from + stride + 1
+    let sum = corners(sums, inside, stride).to_f64()
+    let varied = 324.0 * corners(squares, inside, stride).to_f64() - sum * sum
+    // A window flatter than 10 levels either way holds no face.
+    varied > 10_497_600.0 && is_face(sums, from, std.f64.sqrt(varied).to_f32(), all)
 }
 
 /// The faces in a small image of brightness, `w` pixels across.
@@ -119,12 +129,15 @@ priv fn faces(grey: [u8], w: u64) -> Vec<Face> {
     let all = stages(stride.to_u32())
     let sums: Vec<u32> = Vec.filled<u32>(stride * (h + 1), 0)
     let squares: Vec<u32> = Vec.filled<u32>(stride * (h + 1), 0)
+    let seen: Vec<u8> = Vec.filled<u8>(w * h, 0)
+    let level: u8 = 0
     let groups: Vec<Face> = []
     let scale: f64 = 1.0
     loop {
         let sw = (w.to_f64() / scale + 0.5).to_u64()
         let sh = (h.to_f64() / scale + 0.5).to_u64()
         if sw < WINDOW || sh < WINDOW { break }
+        level += 1
         for y in 0..sh {
             let (top, below, fy) = between(y, scale, h)
             let sum: u32 = 0
@@ -147,13 +160,23 @@ priv fn faces(grey: [u8], w: u64) -> Vec<Face> {
         while y + WINDOW <= sh {
             let x: u64 = 0
             while x + WINDOW <= sw {
-                let from = y * stride + x
-                let inside = from + stride + 1
-                let sum = corners(sums, inside, stride).to_f64()
-                let varied = 324.0 * corners(squares, inside, stride).to_f64() - sum * sum
-                // A window flatter than 10 levels either way holds no face.
-                if varied > 10_497_600.0 && is_face(sums, from, std.f64.sqrt(varied).to_f32(), all) {
+                if hit(sums, squares, stride, x, y, all) {
                     gather(mut groups, x.to_f64() * scale, y.to_f64() * scale, 20.0 * scale)
+                    if hop == 2 {
+                        let y0 = if y > 0 { y - 1 } else { 0 }
+                        let y1 = std.num.min<u64>(y + 1, sh - WINDOW)
+                        let x0 = if x > 0 { x - 1 } else { 0 }
+                        let x1 = std.num.min<u64>(x + 1, sw - WINDOW)
+                        for ny in y0..y1 + 1 {
+                            for nx in x0..x1 + 1 {
+                                if (nx & 1 == 0 && ny & 1 == 0) || seen[ny * w + nx] == level { continue }
+                                seen[ny * w + nx] = level
+                                if hit(sums, squares, stride, nx, ny, all) {
+                                    gather(mut groups, nx.to_f64() * scale, ny.to_f64() * scale, 20.0 * scale)
+                                }
+                            }
+                        }
+                    }
                 }
                 x += hop
             }

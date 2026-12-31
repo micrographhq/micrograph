@@ -1,5 +1,7 @@
 # Working on Micrograph
 
+See the [0.x readiness plan and benchmark results](bench/readiness.md) for the stable Blood prerequisite and HEIC experiments.
+
 ## Keeping Blood in sync
 
 The root [workspace.blood](workspace.blood) selects the compiler. With Node and Blood installed, run
@@ -44,7 +46,7 @@ node server-blood/check.mjs
 Rebuild the three Wasm files with `npm run build`, `npm run build:cells` and
 `npm --prefix packages/moderation run build`. See [the upstream notes](engine/UPSTREAM.md) for compiler upgrades.
 
-Run `npm test` with Node 22.15+ to exercise the committed Wasm, the bundled fixtures and every package in `packages/`.
+Run `npm test` with Node 24+ to exercise the committed Wasm, the bundled fixtures and every package in `packages/`.
 `npm run verify` is the full check. It also builds the static assets, checks types and the demo scripts, and does a dry run
 of npm packaging with a smoke test of the JavaScript and Wasm pair. It takes about a minute. Rebuild the
 background simulation separately with `npm run build:cells` after editing `engine/cells`.

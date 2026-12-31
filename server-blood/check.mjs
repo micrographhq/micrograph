@@ -7,7 +7,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { load } from '../micrograph.mjs';
 import { signedUrls } from '../responsive/sign.mjs';
 
@@ -73,7 +73,9 @@ function bucket(request, response) {
   else if (key === 'large.jpg') response.writeHead(200, { 'content-length': (25 << 20) + 1 }).flushHeaders();
   else if (key === 'endless.jpg') { response.writeHead(200); const more = () => { while (!response.destroyed && response.write(Buffer.alloc(1 << 20))); }; response.on('drain', more); more(); }
   else {
-    const file = join(root, key === 'flaky.jpg' ? 'glasses.jpg' : key);
+    const base = resolve(root) + sep;
+    const file = resolve(root, key === 'flaky.jpg' ? 'glasses.jpg' : key);
+    if (!file.startsWith(base)) { response.writeHead(403).end(); return; }
     if (existsSync(file)) response.writeHead(200).end(readFileSync(file)); else response.writeHead(404).end();
   }
 }

@@ -4,12 +4,13 @@ Resize images in Node, browsers and Cloudflare Workers with one WebAssembly file
 
 | 2048 px JPEG | Mean time | Peak memory | Mean file size | Quality¹ |
 | :--- | ---: | ---: | ---: | ---: |
-| **Micrograph (npm)** | **119.6 ms** | **37.8 MiB** | **390.7 KB** | **77.3** |
+| **Micrograph (native)** | **86.1 ms** |** 7.6 MiB** | **390.7 KB** | **77.3** |
+| **Micrograph (wasm)** | **119.6 ms** | **37.8 MiB** | **390.7 KB** | **77.3** |
 | Sharp | 186.6 ms | 62.3 MiB | 444.7 KB | 77.3 |
 | Sharp + MozJPEG | 476.3 ms | 63.2 MiB | 386.6 KB | 77.2 |
 | wasm-vips | 321.5 ms | 138.3 MiB | 454.1 KB | 77.3 |
 | jSquash | 1,336 ms | 362.6 MiB | 418.0 KB | 78.1 |
-| Micrograph (native build) | 86.1 ms | 7.6 MiB | 390.7 KB | 77.3 |
+
 
 ¹ Mean SSIMULACRA2 score across 50 camera photos, higher is better. Single-threaded on Linux with Node 22.
 Memory includes loading the library and resizing one photo in a fresh process.
@@ -63,6 +64,6 @@ const small = engine.thumbnail(new Uint8Array(await file.arrayBuffer()), { size:
 
 ## Licence
 
-Micrograph uses the experimental [Blood](https://blood-lang.org) compiler, pinned in [workspace.blood](workspace.blood).
+Micrograph uses the experimental [Blood](https://blood-lang.org) compiler, pinned in [workspace.blood](workspace.blood). Micrograph will stay on 0.x until Blood has a stable release and Micrograph has passed its own readiness checks.
 
 Micrograph is MIT licensed; see `LICENSE`. `engine/image` is MIT licensed by Anomaly; see `LICENSE-blood` and `THIRD-PARTY-NOTICES.md`.

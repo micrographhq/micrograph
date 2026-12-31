@@ -4,7 +4,6 @@
 // Prints the cases that changed, and writes the numbers for all of them to out/bench/quality/results.json.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import sharp from 'sharp';
 import { cameras, inputs } from './inputs.mjs';
@@ -130,6 +129,6 @@ export async function quality(ref, list) {
 if (!isMainThread) {
   sharp.concurrency(1);
   parentPort.on('message', async ([index, one]) => parentPort.postMessage([index, await measure(one)]));
-} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
+} else if (process.argv[1] === import.meta.filename) {
   if (!await quality(process.argv[2] ?? 'origin/main')) process.exitCode = 1;
 }

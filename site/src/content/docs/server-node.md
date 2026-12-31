@@ -6,7 +6,7 @@ group: Integrations
 order: 11.2
 ---
 
-It does what the [Cloudflare Worker](/docs/cloudflare/) does, with the same addresses, on a server of your own. It needs Node 22 or later, on Linux, macOS or Windows. On most Linux servers it runs the native engine, which is [faster and takes less memory](#speed-and-memory).
+It does what the [Cloudflare Worker](/docs/cloudflare/) does, with the same addresses, on a server of your own. It needs Node 24 or later, on Linux, macOS or Windows. On most Linux servers it runs the native engine, which is [faster and takes less memory](#speed-and-memory).
 
 ## Try it
 
@@ -117,7 +117,7 @@ Browsers and CDNs keep an image for a day. With a version, such as `&v=2`, they 
 ### Docker
 
 ```dockerfile
-FROM node:22-slim
+FROM node:24-slim
 WORKDIR /app
 RUN npm install @micrograph/server-node && mkdir /cache && chown node /cache
 USER node

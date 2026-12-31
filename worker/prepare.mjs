@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { load } from '../micrograph.mjs';
 import { examples } from './src/page.js';
 
@@ -76,7 +76,7 @@ try {
   }
 
   // Build the Astro docs and comparison pages into worker/public for Workers Static Assets.
-  const siteDir = fileURLToPath(new URL('../site', import.meta.url));
+  const siteDir = join(import.meta.dirname, '..', 'site');
   const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' };
   if (!existsSync(new URL('../site/node_modules', import.meta.url))) {
     execFileSync('npm', ['--prefix', siteDir, 'ci'], { stdio: 'inherit', env });
