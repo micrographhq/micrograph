@@ -126,12 +126,18 @@ try {
     'width=300&height=200&position=smart', 'width=300&height=200&position=top-left', 'width=300&height=200&position=bottom',
     'width=300&height=200&position=0.25,0.8', 'width=1&height=99999', 'width=-5', 'size=99999999999999999999', 'size=-99999999999999999999',
     'size=%2B300', 'quality=0', 'quality=101&size=200', 'quality=35&size=200', 'size=400&dpr=2', 'width=1500&dpr=4', 'size=101&dpr=1.5', 'dpr=0&size=200',
-    'width=2000&height=1500&position=smart', 'size=200&v=one+two', 'format=auto&size=200', '&size=200', 'size=200&'];
+    'width=2000&height=1500&position=smart', 'size=200&v=one+two', 'format=auto&size=200', '&size=200', 'size=200&',
+    'crop=0,0,1,1&enlarge=0', 'crop=0.2,0.1,0.4,0.4&size=200&enlarge=true'];
   for (const query of accepted) await check('/img/glasses.jpg?' + query, 200);
   const refused = ['size=', 'size=1.5', 'size=a', 'size=200&size=200', 'size=200&width=200', 'color=red', 'format=gif', 'fit=cover', 'fit=fill', 'position=top',
     'width=300&height=200&position=2,0', 'width=300&height=200&position=middle', 'width=300&height=200&fit=inside&position=top',
-    'dpr=NaN', 'dpr=Inf', 'dpr=1e999', 'dpr=x', 'v=', 's=abc'];
+    'dpr=NaN', 'dpr=Inf', 'dpr=1e999', 'dpr=x', 'v=', 's=abc',
+    'crop=0,0,1', 'crop=0,0,1,1,1', 'crop=0.7,0,0.4,1', 'crop=-0.1,0,0.5,1', 'crop=0,0,0,1', 'crop=0,0,x,1', 'width=300&height=200&crop=0,0,1,1&position=smart', 'enlarge=yes'];
   for (const query of refused) await check('/img/glasses.jpg?' + query, 400);
+
+  const crop = { left: 0.2, top: 0.1, width: 0.4, height: 0.4 };
+  const part = await check('/img/scans-progressive.jpg?crop=0.2,0.1,0.4,0.4&width=400&height=400&enlarge=1', 200);
+  assert.ok(part.body.equals(engine.thumbnail(readFileSync(join(root, 'scans-progressive.jpg')), { crop, width: 400, height: 400, enlarge: true })));
 
   // Blood's HTTP package refuses some of these itself, with 400.
   for (const path of ['/img/glasses.jpg?size=%zz', '/img/glasses.jpg%00', '/img/../secret.jpg', '/img/%2e%2e/secret.jpg', '/img/%2e%2e%2fsecret.jpg', '/img/..%5csecret.jpg',

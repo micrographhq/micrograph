@@ -98,12 +98,22 @@ Micrograph signs S3 requests automatically. The Worker uses the same image addre
 | size | Fits the image in a square instead. Default 800 |
 | fit | `cover` (default with both sides) or `inside` |
 | position | The part a crop keeps: `smart`, `center`, an edge, a corner such as `top-left`, or `0.5,0.2` |
+| crop | Cuts out a part first: `left,top,width,height`, from 0 to 1 across and down the upright image |
+| enlarge | `1` lets a small image or part grow to the size you ask for. Default `0` |
 | dpr | Multiplies the size for dense screens. 1 to 4 |
 | quality | 1 to 100, default 80 |
 | format | `jpeg` (default), `webp`, `png` or `auto` |
 | v | The image's version |
 
-Sides go from 16 to 2000 pixels, and URL resizing never enlarges images (use `@micrograph/core` with `enlarge: true` if you need upscaling).
+Sides go from 16 to 2000 pixels, also with `enlarge`.
+
+To zoom in on a part, such as a face, cut it out and give the size you want:
+
+```html
+<img src="https://images.example.com/img/photo.jpg?crop=0.2,0.1,0.4,0.4&width=400&height=400&enlarge=1" alt="">
+```
+
+This part starts 20% from the left and 10% from the top, and is 40% of the image each way. It must be inside the image, and doesn't go with `position=smart`. Without `enlarge=1`, a part smaller than 400 x 400 gives a smaller result.
 
 `format=auto` gives WebP to browsers that read it. Others get PNG if the image can have transparency, or JPEG.
 

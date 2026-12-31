@@ -3,7 +3,7 @@ import { decode83 } from './base83.mjs';
 /** Image addresses for `@micrograph/cloudflare`, or null for an address that is not under `endpoint`. */
 export function micrographProvider({ endpoint = '/img' } = {}) {
   const base = endpoint.replace(/\/+$/, '') + '/';
-  return ({ src, version, ...options }) => {
+  return ({ src, version, crop, ...options }) => {
     let name = src;
     if (src.startsWith(base)) {
       // Already an address of this Worker, so its name is encoded and its old options are replaced, except its version.
@@ -20,6 +20,7 @@ export function micrographProvider({ endpoint = '/img' } = {}) {
     }
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(options)) if (value !== undefined) query.set(key, value);
+    if (crop) query.set('crop', [crop.left, crop.top, crop.width, crop.height].join(','));
     if (version || version === 0) query.set('v', version);
     return base + name.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/') + '?' + query;
   };

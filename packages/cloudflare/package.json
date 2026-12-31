@@ -1,6 +1,6 @@
 {
   "name": "@micrograph/cloudflare",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Cloudflare Worker that resizes images from R2 or S3-compatible buckets by address, for Micrograph",
   "keywords": ["cloudflare-workers", "r2", "s3", "image", "resize", "webp", "micrograph"],
   "license": "MIT",

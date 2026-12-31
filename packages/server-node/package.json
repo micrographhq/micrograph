@@ -1,6 +1,6 @@
 {
   "name": "@micrograph/server-node",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Image server for Node that resizes images from a folder, S3 or R2 by address, with signed addresses and a disk cache",
   "keywords": ["image", "server", "resize", "thumbnail", "s3", "r2", "webp", "micrograph"],
   "license": "MIT",

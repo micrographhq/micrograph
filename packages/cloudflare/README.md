@@ -83,12 +83,14 @@ Micrograph signs S3 requests automatically. The Worker uses the same image addre
 | `size` | Fits the image in a square instead. Default 800 |
 | `fit` | `cover` (default with both sides) or `inside` |
 | `position` | `smart`, `center`, an edge, a corner such as `top-left`, or `0.5,0.2` |
+| `crop` | Cuts out a part first: `left,top,width,height` from 0 to 1, such as `0.2,0.1,0.4,0.4` |
+| `enlarge` | `1` lets a small image or part grow to the size asked for |
 | `dpr` | Multiplies the size for dense screens |
 | `quality` | 1 to 100, default 80 |
 | `format` | `jpeg` (default), `webp`, `png` or `auto` |
 | `v` | The image's version |
 
-No side goes over 2000 pixels, and images are never enlarged.
+No side goes over 2000 pixels.
 
 `format=auto` gives WebP to browsers that say they read it. Others get PNG if the image has transparency, or JPEG.
 

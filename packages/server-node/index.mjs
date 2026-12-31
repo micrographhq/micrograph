@@ -118,7 +118,7 @@ export async function createImageServer({
     const query = new URLSearchParams(rest.join('?'));
     if (signingKey && !linkAllowed(query, restricted, maximum)) throw new Refusal(403, 'Invalid link lifetime');
     const options = readOptions(query, { widths, auto: true });
-    if (!options) throw new Refusal(400, 'Bad size, dpr, quality, format, fit or position');
+    if (!options) throw new Refusal(400, 'Bad size, dpr, quality, format, fit, position, crop or enlarge');
     return { name, options, version: query.get('v'), timed: signingKey && query.has('exp') };
   }
 

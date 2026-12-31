@@ -67,6 +67,7 @@ const image = signedUrls({
 });
 
 const url = image({ src: 'holiday/beach.jpg', width: 800, format: 'webp' });
+const face = image({ src: 'team/ana.jpg', crop: { left: 0.4, top: 0.1, width: 0.2, height: 0.3 }, width: 160, height: 160, enlarge: true, format: 'webp' });
 const html = `<img src="${url.replaceAll('&', '&amp;')}" alt="A beach">`;
 ```
 

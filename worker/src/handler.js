@@ -70,6 +70,7 @@ export function createHandler(wasm, cells) {
 
   // POST a JPEG, WebP, PNG or GIF with `Authorization: Bearer <MICROGRAPH_KEY>`, get a thumbnail. ?size=800&dpr=2&quality=80&format=webp
   // ?width=400&height=400 crops to fill instead. Add &position=top to choose the part it keeps, or &fit=inside to keep the whole image.
+  // ?crop=0.2,0.1,0.4,0.4 cuts out a part first: left, top, width and height, from 0 to 1. &enlarge=1 lets a small one grow.
   // ?example=<name> resizes one of the page's samples, with no body.
   // GET /examples/<name>.jpg is one of the samples in R2. The others are static files.
   // The key is not needed while OPEN_FOR_TESTING is 'yes' in wrangler.jsonc.
@@ -127,7 +128,7 @@ export function createHandler(wasm, cells) {
     const expected = Number(request.headers.get('content-length'));
     if (expected > MAX_BYTES) return new Response('Too large', { status: 413 });
     const options = readOptions(searchParams);
-    if (!options) return new Response('Expected whole numbers for quality and for either size or width and height, a number for dpr, jpeg, webp or png for format, cover (with both width and height) or inside for fit, and for a crop a position such as top, bottom-left or 0.5,0.2', { status: 400 });
+    if (!options) return new Response('Expected whole numbers for quality and for either size or width and height, a number for dpr, jpeg, webp or png for format, cover (with both width and height) or inside for fit, and for a crop a position such as top, bottom-left or 0.5,0.2. crop is left,top,width,height from 0 to 1 inside the image, without position=smart, and enlarge is 1 or 0', { status: 400 });
     const sample = searchParams.get('example');
     if (sample !== null && !isStored(sample) && !examples.some(([example]) => example === sample)) return new Response('No such example', { status: 404 });
     const diagnostics = {};
