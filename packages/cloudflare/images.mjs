@@ -55,7 +55,9 @@ export function createImages(resize, options = {}, source) {
   }
 
   const widths = checkWidths(askedWidths);
-  const base = path.replace(/\/+$/, '') + '/';
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  const base = path.slice(0, end) + '/';
   return {
     fetch, cached: { fetch: produce },
     purge: (name, env, { revoke = false } = {}) => update(name, env, true, revoke),

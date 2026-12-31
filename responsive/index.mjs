@@ -2,7 +2,9 @@ import { decode83 } from './base83.mjs';
 
 /** Image addresses for `@micrograph/cloudflare`, or null for an address that is not under `endpoint`. */
 export function micrographProvider({ endpoint = '/img' } = {}) {
-  const base = endpoint.replace(/\/+$/, '') + '/';
+  let end = endpoint.length;
+  while (end > 0 && endpoint.charCodeAt(end - 1) === 47) end--;
+  const base = endpoint.slice(0, end) + '/';
   return ({ src, version, crop, ...options }) => {
     let name = src;
     if (src.startsWith(base)) {

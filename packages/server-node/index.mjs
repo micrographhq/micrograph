@@ -37,7 +37,9 @@ export async function createImageServer({
   if (!Number.isSafeInteger(maxCacheBytes) || maxCacheBytes < 1) throw new RangeError('maxCacheBytes must be a whole number from 1');
   if (!Number.isInteger(threads) || threads < 1) throw new RangeError('threads must be a whole number from 1');
   widths = checkWidths(widths);
-  const base = path.replace(/\/+$/, '') + '/';
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  const base = path.slice(0, end) + '/';
 
   const storage = root ? await folder(root) : await bucket(s3);
   const cache = cachePath && await openCache(cachePath, maxCacheBytes, storage.root);
@@ -195,8 +197,12 @@ const busy = () => new Refusal(503, 'Busy', { 'retry-after': '1' });
 
 // signedUrls puts s last, over everything between the host and itself.
 function isSigned(url, signingKey) {
-  const [, signed, signature] = url.match(/^(.*\?.*)&s=([\w-]{43})$/) ?? [];
-  if (!signature) return false;
+  const at = url.lastIndexOf('&s=');
+  const q = url.indexOf('?');
+  if (at < 0 || q < 0 || q > at) return false;
+  const signature = url.slice(at + 3);
+  if (!/^[\w-]{43}$/.test(signature)) return false;
+  const signed = url.slice(0, at);
   const wanted = createHmac('sha256', signingKey).update(signed).digest('base64url');
   return timingSafeEqual(Buffer.from(signature), Buffer.from(wanted));
 }
