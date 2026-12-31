@@ -106,9 +106,9 @@ export function look(char) {
   return drawn.get(char);
 }
 export const isCell = (char) => char === 'O' || char === '0';
-export const widthOf = (char) => isCell(char) ? .92 : look(char).width;
+export const widthOf = (char) => isCell(char) ? 1 : look(char).width;
 
-export const GAP = .17, SPACE = .5, LINE = 1.27; // between letters, words and the tops of lines, for letters 1 tall
+export const GAP = .07, SPACE = .4, LINE = 1.27; // between letters, words and the tops of lines, for letters 1 tall
 const TALLEST = 300, SPLITS = 60; // CSS pixels. Words are only broken where they would otherwise be smaller than this.
 const ALPHABET = [['ABCDEFGHI', 'JKLMNOPQR', 'STUVWXYZ'], ['ABCD', 'EFGHI', 'JKLMN', 'OPQR', 'STUV', 'WXYZ'], ['ABC', 'DEF', 'GHI', 'JKL', 'MNO', 'PQR', 'STU', 'VWX', 'YZ']];
 

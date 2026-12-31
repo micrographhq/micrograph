@@ -1,13 +1,13 @@
 ---
 import Base from '../layouts/Base.astro';
-import { MOST } from '../../../worker/public/letters.js';
+import { GAP, LINE, MOST, SPACE } from '../../../worker/public/letters.js';
 ---
 <Base title="Alphabet | Micrograph" description="A to Z in blood cell lettering. Type your own words and send the link." canonicalPath="/alphabet/" hidden>
   <main id="alphabet">
     <canvas id="field" aria-hidden="true"></canvas>
     <h1>Alphabet</h1>
     <!-- alphabet.js fills this in, and smear.js draws a blood cell for each O. -->
-    <div id="letters" role="img" aria-label="The letters A to Z">
+    <div id="letters" role="img" aria-label="The letters A to Z" style={`--gap: ${GAP}; --space: ${SPACE}; --line: ${LINE - 1}`}>
       {Array.from({ length: MOST }, () => <i class="cell" data-facing></i>)}
     </div>
     <form>
@@ -35,11 +35,11 @@ import { MOST } from '../../../worker/public/letters.js';
   }
   #field { position: absolute; z-index: -1; left: 0; top: 0; image-rendering: pixelated; }
   #alphabet h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #letters { flex: 1; min-height: 0; width: 94%; max-width: 1500px; margin: 0 auto; display: flex; flex-direction: column; justify-content: center; gap: calc(var(--tall) * .27); }
-  #letters div { display: flex; justify-content: center; gap: calc(var(--tall) * .5); }
-  #letters span { display: flex; gap: calc(var(--tall) * .17); }
+  #letters { flex: 1; min-height: 0; width: 94%; max-width: 1500px; margin: 0 auto; display: flex; flex-direction: column; justify-content: center; gap: calc(var(--tall) * var(--line)); }
+  #letters div { display: flex; justify-content: center; gap: calc(var(--tall) * var(--space)); }
+  #letters span { display: flex; gap: calc(var(--tall) * var(--gap)); }
   #letters i { flex: none; height: var(--tall); }
-  #letters .cell { width: var(--tall); margin: 0 calc(var(--tall) * -.04); }
+  #letters .cell { width: var(--tall); }
   #letters > .cell { display: none; }
   #alphabet form { flex: none; display: flex; justify-content: center; align-items: center; gap: 28px; }
   #alphabet .organic-rule { flex: 0 1 300px; min-width: 0; border-bottom: 1px solid var(--line); }
