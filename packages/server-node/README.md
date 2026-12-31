@@ -11,7 +11,7 @@ npx @micrograph/server-node --root images --public
 <img src="http://localhost:8080/img/beach.jpg?width=800&format=auto" alt="">
 ```
 
-It needs Node 22 or later. `--public` lets anyone ask for any size. On a real site, set `SIGNING_KEY` instead, so that only
+It needs Node 24 or later. `--public` lets anyone ask for any size. On a real site, set `SIGNING_KEY` instead, so that only
 addresses your site signed will work:
 
 ```sh
