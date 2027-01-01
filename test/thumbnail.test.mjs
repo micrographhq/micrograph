@@ -426,6 +426,34 @@ const same = (a, b, message) => {
   }
 };
 
+test('WebP prediction preserves the last column across macroblock rows', () => {
+  // From the full-frame encoder, with one and four macroblocks across and a partial last row.
+  for (const [width, expected] of [
+    [13, '07a79c41074987b5c0d8d5dfcf3d017d4952758ab9b7a733c8758954c7909fe5'],
+    [49, 'ec8b674d752f6d90147a6dc6e339ecb964b0431e5d3ac627d768535d62726bba'],
+  ]) {
+    const output = engine.thumbnail(png(width, 67, 2, 8, noisy), { format: 'webp', quality: 80, size: 100 });
+    assert.equal(createHash('sha256').update(output).digest('hex'), expected);
+  }
+});
+
+test('WebP alpha blending matches scalar rounding across SIMD lanes and odd edges', () => {
+  const rgba = png(67, 39, 6, 8, (x, y) => [x * 3, y * 6, 173, (x * 17 + y * 29) & 255]);
+  const encoded = engine.thumbnail(rgba, { size: 100, format: 'webp' });
+  const decoded = engine.thumbnail(encoded, { size: 100, format: 'png' });
+  const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+  assert.equal(hash(encoded), '3ede490e0ac5e47af57912c99cd0dc345b741647c1bb0e4fa0e5a4a4cb8f78a8');
+  assert.equal(hash(decoded), '8a4c41cc0f308387f4abc7e3f73de554eb8d404ab4d03d67703c27c7169f3f86');
+});
+
+test('WebP variants can mix filtered and unfiltered rows in either order', () => {
+  const input = engine.thumbnail(png(321, 241, 2, 8, noisy), { size: 400, format: 'webp', quality: 60 });
+  const requests = [{ size: 65 }, { size: 220, format: 'webp' }];
+  for (const jobs of [requests, requests.toReversed()]) {
+    assert.deepEqual(engine.variants(input, jobs), jobs.map(job => engine.thumbnail(input, job)));
+  }
+});
+
 test('read the same picture from every way of storing it as PNG', () => {
   const plain = png(150, 101, 2, 8, noisy);
   assert.deepEqual(dimensions(engine.thumbnail(plain)), [150, 101]);
