@@ -21,12 +21,25 @@ export function createImages(resize, options = {}, source) {
     if (name in options) throw new TypeError(`${name} is not a setting here: use signingKeyBinding, the name of the Worker secret that holds the key`);
   }
   const {
-    bucket = 'IMAGES', s3, limiter = 'IMAGE_LIMITER', path = '/img', host, maxAge = 24 * 60 * 60, widths: askedWidths, signingKeyBinding, entrypoint,
+    bucket = 'IMAGES', s3, limiter = 'IMAGE_LIMITER', path = '/img', host, maxAge = 24 * 60 * 60,
+    browserTtl, edgeTtl, originalTtl = maxAge, widths: askedWidths, signingKeyBinding, entrypoint,
   } = options;
   if (signingKeyBinding !== undefined && !(typeof signingKeyBinding === 'string' && signingKeyBinding)) {
     throw new TypeError('signingKeyBinding must be the name of a Worker secret');
   }
-  if (!Number.isSafeInteger(maxAge) || maxAge < 0) throw new RangeError('maxAge must be a whole number of seconds from 0');
+  for (const [name, value] of Object.entries({ maxAge, browserTtl, edgeTtl, originalTtl })) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+      throw new RangeError(`${name} must be a whole number of seconds from 0`);
+    }
+  }
+  const cacheResults = edgeTtl ?? maxAge;
+  function policy(ttl, version, readAt) {
+    if (!(ttl ?? maxAge)) return 'no-store';
+    if (version) return `public, max-age=${ttl ?? YEAR}, immutable`;
+    // Legacy lifetimes count from the original read. Overrides apply per layer.
+    const age = Math.floor((Date.now() - readAt) / 1000);
+    return `public, max-age=${ttl ?? Math.max(0, maxAge - age)}`;
+  }
   if (s3 !== undefined && options.bucket !== undefined) throw new TypeError('resizer needs either bucket or s3');
   if (s3 !== undefined && !source) throw new TypeError('s3 needs a storage source');
   // The demo imports this file directly for R2 and does not need the S3 SDK.
@@ -41,7 +54,7 @@ export function createImages(resize, options = {}, source) {
   if (management !== undefined && (typeof management !== 'string' || !management || management === bucket)) {
     throw new TypeError('management needs a separate R2 binding');
   }
-  if (persist && (!management || !maxAge || !signingKeyBinding)) throw new TypeError('persist requires management, signed URLs and caching');
+  if (persist && (!management || !cacheResults || !signingKeyBinding)) throw new TypeError('persist requires management, signed URLs and caching');
 
   function store(env) {
     if (!management || !env[management] || env[management] === env[bucket]) throw Error('Missing dedicated management bucket');
@@ -67,17 +80,17 @@ export function createImages(resize, options = {}, source) {
   async function fetch(request, env, ctx) {
     const asked = await read(request, env);
     if (asked instanceof Response) return asked;
-    const shared = maxAge && entrypoint && ctx.exports?.[entrypoint];
+    const shared = cacheResults && entrypoint && ctx.exports?.[entrypoint];
     let response, hit;
     if (shared) {
       response = await shared.fetch(sharedRequest(request), { cf: { cacheKey: asked.key } });
       hit = response.headers.get('cf-cache-status') === 'HIT';
     } else {
-      response = maxAge ? await caches.default.match(asked.key) : undefined;
+      response = cacheResults ? await caches.default.match(asked.key) : undefined;
       hit = !!response;
       if (!hit) {
         response = await make(asked, request, env, ctx);
-        if (maxAge && response.ok) ctx.waitUntil(caches.default.put(asked.key, response.clone()));
+        if (cacheResults && response.ok) ctx.waitUntil(caches.default.put(asked.key, response.clone()));
       }
     }
     if (!response.ok) {
@@ -86,7 +99,12 @@ export function createImages(resize, options = {}, source) {
       return response;
     }
     response = new Response(request.method === 'HEAD' ? null : response.body, response);
+    const readAt = response.headers.get('x-read-at');
+    response.headers.delete('x-read-at');
     if (asked.private) response.headers.set('cache-control', 'private, no-store');
+    else if (browserTtl !== undefined || edgeTtl !== undefined) {
+      response.headers.set('cache-control', policy(browserTtl, asked.version, readAt));
+    }
     // Added after caching, where each format already has its own key.
     response.headers.set('x-result-cache', hit ? 'HIT' : 'MISS');
     if (hit) for (const name of RESIZE_HEADERS) response.headers.delete(name);
@@ -160,7 +178,7 @@ export function createImages(resize, options = {}, source) {
 
   // The original's bytes and when they left the bucket, or a response that says why there are none.
   async function load({ name, originalKey }, env, ctx, again) {
-    const shared = maxAge && entrypoint && ctx.exports?.[entrypoint];
+    const shared = originalTtl && entrypoint && ctx.exports?.[entrypoint];
     let response, hit;
     if (again) {
       response = await fromStorage(name, env);
@@ -168,7 +186,7 @@ export function createImages(resize, options = {}, source) {
       response = await shared.fetch(new Request(originalKey, { headers: { [ORIGINAL]: encodeURIComponent(name) } }), { cf: { cacheKey: originalKey } });
       hit = response.headers.get('cf-cache-status') === 'HIT';
     } else {
-      response = maxAge ? await caches.default.match(originalKey) : undefined;
+      response = originalTtl ? await caches.default.match(originalKey) : undefined;
       hit = !!response;
       response ??= await fromStorage(name, env);
     }
@@ -184,7 +202,7 @@ export function createImages(resize, options = {}, source) {
     }
     if (input === null) return new Response('Too large', { status: 413 });
     if (expected !== undefined && input.length !== expected) return new Response('The image could not be read from storage', { status: 502 });
-    if (maxAge && !shared && !hit && !again) ctx.waitUntil(caches.default.put(originalKey, new Response(input, { headers })));
+    if (originalTtl && !shared && !hit && !again) ctx.waitUntil(caches.default.put(originalKey, new Response(input, { headers })));
     return { input, hit, readAt: Number(headers.get('x-read-at')) };
   }
 
@@ -204,13 +222,17 @@ export function createImages(resize, options = {}, source) {
       await stored.body.cancel();
       return refuse('Too large', 413);
     }
-    const headers = { 'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-store', 'x-read-at': String(Date.now()) };
+    const headers = { 'cache-control': originalTtl ? `public, max-age=${originalTtl}` : 'no-store', 'x-read-at': String(Date.now()) };
     if (stored.size !== undefined) headers['x-size'] = String(stored.size);
     return new Response(stored.body, { headers });
   }
 
   async function make(asked, request, env, ctx) {
-    if (persist && asked.version) return persistent(store(env), asked, () => generate(asked, request, env, ctx));
+    if (persist && asked.version) {
+      const response = await persistent(store(env), asked, () => generate(asked, request, env, ctx));
+      if (response.ok) response.headers.set('cache-control', policy(edgeTtl, asked.version));
+      return response;
+    }
     return generate(asked, request, env, ctx);
   }
 
@@ -229,8 +251,6 @@ export function createImages(resize, options = {}, source) {
     if (original instanceof Response) return original;
     const { input, hit, readAt } = original;
     const loadMs = Date.now() - began;
-    // Counted from when the original was read, so that a replaced image never takes longer than `maxAge` to show.
-    const fresh = Math.max(0, maxAge - Math.floor((Date.now() - readAt) / 1000));
     try {
       let inspected;
       // The best format for a browser without WebP depends on the image, so it is chosen only now.
@@ -242,8 +262,8 @@ export function createImages(resize, options = {}, source) {
       const headers = {
         'x-input-bytes': String(input.length),
         'content-type': `image/${options.format}`,
-        // A new version has a new address, so this one never changes.
-        'cache-control': !maxAge ? 'no-store' : asked.version ? `public, max-age=${YEAR}, immutable` : `public, max-age=${fresh}`,
+        'x-read-at': String(readAt),
+        'cache-control': policy(edgeTtl, asked.version, readAt),
         'access-control-allow-origin': '*', // lets other sites draw it on a canvas
         'server-timing': 'image;dur=' + loadMs,
         'x-original-cache': hit ? 'HIT' : 'MISS',

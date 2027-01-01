@@ -525,3 +525,18 @@ test('read the same body whatever length was promised', async () => {
   }
   assert.equal(await readBody(stream(), 5, 5), null);
 });
+
+test('browser, edge and original lifetimes are independent', async () => {
+  const url = '/img/cover.jpg?width=80&v=2';
+  const { get, cached, resizes } = deploy({ browserTtl: 0, edgeTtl: 600, originalTtl: 30 });
+  for (let i = 0; i < 2; i++) assert.equal((await get(url)).headers.get('cache-control'), 'no-store');
+  assert.equal(resizes.length, 1);
+  assert.deepEqual([...cached.values()].map(r => r.headers.get('cache-control')).sort(),
+    ['public, max-age=30', 'public, max-age=600, immutable']);
+  const uncached = deploy({ browserTtl: 10, edgeTtl: 0, originalTtl: 0 });
+  assert.equal((await uncached.get(url)).headers.get('cache-control'), 'public, max-age=10, immutable');
+  assert.equal(uncached.cached.size, 0);
+  for (const key of ['browserTtl', 'edgeTtl', 'originalTtl']) {
+    assert.throws(() => deploy({ [key]: -1 }), RangeError);
+  }
+});
