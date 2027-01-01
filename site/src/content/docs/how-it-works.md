@@ -6,13 +6,13 @@ group: Internals
 order: 13
 ---
 
-## The main idea
+## Streaming decode and resize
 
 Most tools decode a whole image, then shrink it. A 24-megapixel image takes about 72 MB that way. Micrograph shrinks while it decodes, and holds only a few rows at a time where the format allows it.
 
 It is written in [Blood](https://blood-lang.org) and compiled to WebAssembly. See [how it compares](/compare) with other libraries.
 
-## By format
+## How each format is decoded
 
 - **Baseline JPEG** picks the smallest decode resolution that covers the target size (1/8, 1/4, 1/2 or full), shrinks with Lanczos3 as it decodes, and writes out again without converting to RGB. Detail too fine for the result is skipped.
 - **Progressive JPEG** arrives as several passes over the whole image. Only the detail the result needs is kept between passes. When shrinking to a quarter or less, final passes that add almost nothing are skipped.
@@ -22,7 +22,7 @@ It is written in [Blood](https://blood-lang.org) and compiled to WebAssembly. Se
 
 JPEG output uses compression tables fitted to each image, so files are smaller at the same quality.
 
-## Memory by input
+## Memory usage by format
 
 The file itself is always in memory, plus a few rows. A PNG is read from it in small pieces, and other files are copied to WebAssembly memory first. Some kinds need more:
 
@@ -44,7 +44,7 @@ CMYK, RGB and other unusual JPEGs also need more. To refuse images that need too
 - WebP output is always lossy, and GIF can't be written.
 - AVIF and SVG can't be read. HEIC and camera RAW need [another import](/docs/heic-raw/).
 
-## From Blood
+## Using the Blood engine directly
 
 The [source code](https://github.com/micrographhq/micrograph) is on GitHub. A program written in Blood can use the engine directly:
 

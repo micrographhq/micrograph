@@ -6,7 +6,7 @@ group: Integrations
 order: 11
 ---
 
-## Set it up with R2
+## Setup with R2
 
 ```sh
 npm install @micrograph/cloudflare
@@ -50,7 +50,7 @@ The [React](/docs/react/) and [Vue](/docs/vue/) components write these addresses
 
 To do the same on a server of your own, use the [Node.js image server](/docs/server-node/).
 
-## Amazon S3 and other S3-compatible buckets
+## Setup with S3
 
 You can use Amazon S3, R2's S3 API, or another S3-compatible store such as Backblaze B2, DigitalOcean Spaces or MinIO. Use the same `s3` settings as the [Node.js image server](/docs/server-node/).
 
@@ -90,7 +90,7 @@ Some stores, such as MinIO, also need `pathStyle: true`. The endpoint must be re
 
 Micrograph signs S3 requests automatically. The Worker uses the same image addresses, caching, resize parameters and image URL signing with either source. It needs no `nodejs_compat` flag for reading S3 or R2 and resizing images.
 
-## Address options
+## URL parameters
 
 | Option | Purpose |
 | --- | --- |
@@ -134,7 +134,7 @@ export default resizer({
 | --- | --- |
 | widths | The only sizes to make. Others are rounded up to the next one, and the height of a crop follows |
 | signingKeyBinding | Name of the Worker secret that holds the key. Only addresses signed with that key work |
-| `private` | Require expiring signatures and prevent browser caching. See [private photos](#private-photos-and-expiry) |
+| `private` | Require expiring signatures and prevent browser caching. See [private photos](#private-images-and-expiring-urls) |
 | `maxUrlLifetime` | Longest accepted signed lifetime, for example `48h` |
 | `management` | Dedicated R2 binding for purge and revocation state |
 | `persist` | Store signed, versioned results in the management bucket |
@@ -180,7 +180,7 @@ export const Image = createImage({
 
 Sign only on a server, in pages or server components that are not rendered again in the browser. The key must never reach the browser. If your site is itself a Worker, signing needs the `nodejs_compat` flag.
 
-## In a Worker you already have
+## Adding to an existing Worker
 
 ```js
 import { resizer } from '@micrograph/cloudflare';
@@ -195,7 +195,7 @@ export default {
 };
 ```
 
-## When an image doesn't load
+## Troubleshooting
 
 Open its address in a browser. The response says what is wrong:
 
@@ -212,7 +212,7 @@ Open its address in a browser. The response says what is wrong:
 | 502 | The storage refused or did not answer |
 | 503 | The Worker could not read management state. Check the R2 binding before retrying |
 
-## Private photos and expiry
+## Private images and expiring URLs
 
 Generate addresses on your application server after checking the visitor's access.
 

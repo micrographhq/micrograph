@@ -12,14 +12,14 @@ While versions start with 0, a new middle number, such as 0.5 to 0.6, can break 
 
 `@micrograph/core` 0.7.2, `cloudflare` 0.5.1 and `server-node` 0.2.3.
 
-- Image addresses take [`crop` and `enlarge`](/docs/cloudflare/#address-options), as in `?crop=0.2,0.1,0.4,0.4&width=400&height=400&enlarge=1`. Both were ignored before.
+- Image addresses take [`crop` and `enlarge`](/docs/cloudflare/#url-parameters), as in `?crop=0.2,0.1,0.4,0.4&width=400&height=400&enlarge=1`. Both were ignored before.
 - `micrographProvider` and `signedUrls` write them, from the same `crop` and `enlarge` as `thumbnail`.
 
 ## 0.7.1: S3 on Cloudflare
 
 `@micrograph/cloudflare` 0.5.0, `core` 0.7.1 and `server-node` 0.2.2.
 
-- The Cloudflare Worker can read images from Amazon S3 and other S3-compatible buckets, with [`resizer({ s3 })`](/docs/cloudflare/#amazon-s3-and-other-s3-compatible-buckets). R2 works as before.
+- The Cloudflare Worker can read images from Amazon S3 and other S3-compatible buckets, with [`resizer({ s3 })`](/docs/cloudflare/#setup-with-s3). R2 works as before.
 - In `@micrograph/cloudflare`, `maxAge: 0` now turns off all caching, including for originals and addresses with a version. A `maxAge` that isn't a whole number from 0 is now an error.
 - `core` and `server-node` only changed inside, to share the S3 code.
 

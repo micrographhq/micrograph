@@ -6,7 +6,7 @@ group: Start
 order: 3
 ---
 
-## Choose what a crop keeps
+## Crop position
 
 Give both `width` and `height` to crop. The centre is kept unless you say otherwise:
 
@@ -19,22 +19,6 @@ await thumbnail(image, { width: 400, height: 400, position: 'smart' });    // fo
 ```
 
 A point is `[x, y]`, from 0 to 1 across and down the upright image. The crop is centred there, or as near as the edges allow. Use it when you know where a face or subject is.
-
-## Cut out a part
-
-`crop` cuts out a box first, and the other options then work as if that were the whole image. Use it to zoom in on a face that a detector has found:
-
-```js
-await thumbnail(image, { crop: { left: 0.4, top: 0.1, width: 0.2, height: 0.3 }, width: 160, height: 160 });
-```
-
-The numbers go from 0 to 1 across and down the upright image, and the box must be inside it. A small box gives a small result, unless you also pass `enlarge: true`. It doesn't go with `position: 'smart'`.
-
-In an [image address](/docs/cloudflare/#address-options), the numbers are left, top, width and height:
-
-```html
-<img src="https://images.example.com/img/team/ana.jpg?crop=0.4,0.1,0.2,0.3&width=160&height=160&enlarge=1" alt="Ana">
-```
 
 ## Face-aware smart crops
 
@@ -67,12 +51,28 @@ In an import with [Vite](/docs/vite/):
 import ana from './ana.jpg?widths=160,320&aspect=1:1&position=smart&micrograph';
 ```
 
-### What it finds
+### Face detection limits
 
-- **Faces towards the camera**, from about a tenth of the image's longest side. It misses profiles, and can miss faces that are tilted, covered or small.
-- **Several faces:** it keeps as many as fit, and larger ones count for more.
-- **No face:** it keeps the part with the most colour and detail, which can be a busy background. Give a point instead when you know where the subject is.
+- Finds **frontal faces** from about a tenth of the image's longest side; misses profiles and some tilted, covered or small faces.
+- Keeps as many faces as fit (larger ones count more), or falls back to the most colourful, detailed area if none are found.
+- Runs locally in the same WebAssembly file with no model download or external API.
 
-It runs a small local detector that compares patches of light and dark, such as eyes and cheeks. There is no neural network to load, and no image ever leaves your server or browser. It only locates faces to frame the crop, and cannot tell who someone is.
+## Crop to an exact region
 
-The search takes some extra time and memory, which several smart crops in one [`variants`](/docs/batches/) call share. The image is usually read only once. Very large results, and engines with a memory or pixel limit, read it a second time.
+`crop` cuts out a box first, and the other options then work as if that were the whole image. Use it to zoom in on a face that a detector has found:
+
+```js
+await thumbnail(image, { crop: { left: 0.3, top: 0.15, width: 0.4, height: 0.3 }, width: 160, height: 160 });
+```
+
+| Original | `crop: { left: 0.3, top: 0.15, width: 0.4, height: 0.3 }` |
+| --- | --- |
+| ![Full portrait image](/examples/crops/redlight-inside.webp) | ![Zoomed crop of the face](/examples/crops/redlight-region.webp) |
+
+The numbers go from 0 to 1 across and down the upright image, and the box must be inside it. A small box gives a small result, unless you also pass `enlarge: true`. It doesn't go with `position: 'smart'`.
+
+In an [image address](/docs/cloudflare/#url-parameters), the numbers are left, top, width and height:
+
+```html
+<img src="https://images.example.com/img/team/ana.jpg?crop=0.3,0.15,0.4,0.3&width=160&height=160&enlarge=1" alt="Ana">
+```

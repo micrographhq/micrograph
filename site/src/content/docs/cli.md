@@ -6,7 +6,7 @@ group: Internals
 order: 16
 ---
 
-## Build it
+## Building the CLI
 
 Build it from the [source code](https://github.com/micrographhq/micrograph), on Linux or macOS. You need Node, [the pinned Blood compiler](https://github.com/micrographhq/micrograph/blob/main/workspace.blood) and Clang 16 or later.
 

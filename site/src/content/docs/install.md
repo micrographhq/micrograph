@@ -40,6 +40,7 @@ Next, see [sizes, crops and formats](/docs/options/), or [thread pools](/docs/ba
 | [@micrograph/server-node](/docs/server-node/) | Resize and sign images from a folder, S3 or R2 by URL, on your own Node server |
 | [@micrograph/react](/docs/react/) | Show responsive images in React |
 | [@micrograph/vue](/docs/vue/) | Show responsive images in Vue |
+| [@micrograph/moderation](/docs/moderation/) (Alpha) | Detect nudity and sexual content locally in images |
 
 For a website, start with [how those fit together](/docs/websites/).
 

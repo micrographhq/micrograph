@@ -12,7 +12,7 @@ order: 10
 npm install @micrograph/vue
 ```
 
-## Use it
+## Basic usage
 
 ```vue
 <script setup>
@@ -35,7 +35,7 @@ import hero from './hero.jpg?micrograph';
 
 It renders ordinary `<picture>`, `<source>` and `<img>` elements, on the server too, and adds about 2 KB.
 
-## Your own settings
+## Custom configuration
 
 If your Worker or server is on another domain, or you want blurred placeholders, make the component once and import it from there:
 

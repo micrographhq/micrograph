@@ -3,10 +3,10 @@ title: RAW & HEIC images
 nav: RAW & HEIC
 description: Turn RAW images from a camera and HEIC images from an iPhone into JPEGs.
 group: Start
-order: 5.5
+order: 4.5
 ---
 
-## Choose what to import
+## Overview
 
 The engine doesn't read RAW or HEIC itself. Both come with `@micrograph/core`, and neither is loaded unless you import it:
 
@@ -50,11 +50,11 @@ HEIC files have no JPEG in them, so the engine makes one. It is up to 4096 pixel
 const small = await heicToJpeg(image, engine, { size: 800 });
 ```
 
-- It works in Safari, and in Chrome and Edge on most devices, but not in Node or Workers. Elsewhere it throws `no HEIC decoder`. To ask for a JPEG instead, check `await canDecode(image)` first, as [below](#shrink-an-upload).
+- It works in Safari, and in Chrome and Edge on most devices, but not in Node or Workers. Elsewhere it throws `no HEIC decoder`. To ask for a JPEG instead, check `await canDecode(image)` first, as [below](#browser-example).
 - It reads the usual iPhone images, but not 10-bit or HDR ones.
 - For WebP, PNG or several sizes at once, use `await heicToPng(image)` and give the engine the result. It is large, so don't save it.
 
-## Shrink an upload
+## Browser example
 
 This is the [browser example](/docs/#browser) with both added:
 

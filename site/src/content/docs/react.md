@@ -12,7 +12,7 @@ order: 9
 npm install @micrograph/react
 ```
 
-## Use it
+## Basic usage
 
 ```jsx
 import { Image } from '@micrograph/react';
@@ -31,7 +31,7 @@ import hero from './hero.jpg?micrograph';
 
 It renders ordinary `<picture>`, `<source>` and `<img>` elements. It has no state, so it works as a server component and adds about 2 KB otherwise.
 
-## Your own settings
+## Custom configuration
 
 If your Worker or server is on another domain, or you want blurred placeholders, make the component once and import it from there:
 
