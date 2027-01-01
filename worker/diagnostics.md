@@ -243,3 +243,51 @@ and Worker placement also affect the difference between runs.
 The decoder processes adjacent reduced blocks in parallel and reads multiple
 short JPEG codes per lookup. Long codes, leftover blocks and unsupported layouts
 retain the general path. The compressed input is decoded anew on each request.
+
+## Worker CPU and delivery on 1 January 2027
+
+[Request timings](cpu-delivery.csv) use milliseconds and nearest-rank p90.
+All requests used curl and the same public progressive JPEG at
+`/img/1.jpg?size=N&quality=Q&crop=0,0,1,1&format=jpeg&demo=1`.
+The full-frame crop excludes saved planes. The compressed original may be
+reused. Each batch used a fresh connection with sequential transfers.
+
+| Full decodes | Before | Separate response bodies | Restored, paired |
+| --- | ---: | ---: | ---: |
+| Version | 2808b81e | 4f697019 | 2808b81e |
+| Edge | BNE | BNE and SYD | SYD |
+| Below 100 ms | 216/224 | 105/224 | 101/120 |
+| Median total | 70.3 | 101.6 | 84.2 |
+| p90 total | 83.7 | 123.9 | 107.2 |
+| Warm-only p90 | 82.6 | 121.8 | 104.1 |
+| Traced requests | 24 | 36 | 19 |
+| Median CPU | 38 | 50 | 30 |
+| Median Worker wall | 47 | 61.5 | 38 |
+| Median TCP RTT | 16 | 18.5 | 29 |
+
+Before and after used 884–939 and 1060–1115 px at qualities 89 and 90.
+The experiment replaced the cloned cache stream with a second response
+built from the same bytes. It used enlarge=1 for fresh keys. All 448
+results missed and matched local Wasm. The experiment was rolled back.
+Placement and delivery varied, so the difference cannot be attributed
+to the code alone. The replay labelled control saw 224 hits with p90
+134.7 ms. The control2 replay switched to Sydney and only 56 of 224 hit.
+Neither replay enters the table.
+
+For a closer comparison, the restored run used four batches at quality
+91 with enlarge=1. Batch i started at 939+i px, stepping by four through
+1059 px. Six new URLs were followed by the same six in order, five times
+per batch. The first 120 distinct results all missed and all 120 repeats
+hit. All 240 matched fresh local output. The paired median difference
+was 32.4 ms. Hits included the cache lookup, Worker and transfer, with a
+51.7 ms median and 63.4 ms p90. Miss p90 by batch was 97.0, 111.5,
+92.1 and 103.7 ms.
+
+Of 19 misses taking at least 100 ms, nine had traces, including all
+three cold engines. Their median CPU was 42 ms and TCP RTT was 28 ms.
+Ten of 101 faster misses had traces, with medians of 28 and 29.5 ms.
+Across all slow versus fast misses, median first byte was 94.1 versus
+67.8 ms, download 19.4 versus 15.3 ms, and lookup 4 versus 3 ms.
+Traces were joined by Ray ID before omitting identifiers. Blank fields
+mean no sample. Wall time can include background work. CPU, TCP RTT
+and elapsed times overlap and cannot be added to obtain the total.

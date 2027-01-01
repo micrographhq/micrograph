@@ -837,3 +837,16 @@ test('paired progressive blocks preserve odd edges, crop offsets and WebP pixels
     assert.equal(createHash('sha256').update(bytes).digest('hex'), hash);
   }
 });
+
+test('progressive DC pairs and AC runs preserve the original decoder output', () => {
+  const input = readFileSync('worker/public/examples/glasses.jpg');
+  // Pre-optimisation JPEG bytes at three different reduction levels.
+  for (const [size, digest] of [
+    [510, '744517487851213606c1d999b50ef1b6a397e4e3bfffcf0234ecac9da2a23f81'],
+    [1000, '498e8374f591b1b1594988126bc342a9c0c2768ec0dadfd3c87123e1965f09ec'],
+    [1501, 'ff52334e3a21ac959d27ae1f4b6e165658ccdcca2997c9f3a66e82256b49eb2d'],
+  ]) {
+    const jpeg = engine.thumbnail(input, { size, quality: 87 });
+    assert.equal(createHash('sha256').update(jpeg).digest('hex'), digest);
+  }
+});

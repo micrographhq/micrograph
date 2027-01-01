@@ -380,7 +380,15 @@ test('public samples reuse memory, then local originals across isolates, and omi
   assert.equal(first.headers.get('x-original-tier'), 'bucket');
   assert.match(first.headers.get('server-timing'), /limiter;dur=/);
   assert.equal((await ask(82)).headers.get('x-original-tier'), 'memory');
+  const crop = '84&crop=0,0,1,1';
+  const fresh = await ask(crop);
+  assert.equal(fresh.headers.get('x-result-cache'), 'MISS');
+  assert.equal(fresh.headers.get('x-decode-cache'), null);
+  const bytes = await fresh.arrayBuffer();
   const next = isolate();
+  const cached = await next(crop);
+  assert.equal(cached.headers.get('x-result-cache'), 'HIT');
+  assert.deepEqual(await cached.arrayBuffer(), bytes);
   assert.equal((await next(83)).headers.get('x-original-tier'), 'edge');
   const repeat = await next(81);
   assert.equal(repeat.headers.get('x-result-cache'), 'HIT');

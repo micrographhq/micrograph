@@ -94,7 +94,9 @@ const jsonLd = [
         {sections.length > 4 && (
           <nav class="sections" aria-label="On this page">
             <span>On this page</span>
-            {sections.map((heading) => <a href={`#${heading.slug}`}>{heading.text}</a>)}
+            <div class="sections-track">
+              {sections.map((heading) => <a href={`#${heading.slug}`}>{heading.text}</a>)}
+            </div>
           </nav>
         )}
         <slot />
@@ -169,12 +171,42 @@ const jsonLd = [
     for (const table of document.querySelectorAll('.content table')) {
       if ([...table.querySelectorAll('tbody td:first-child')].some((cell) => cell.textContent.length > 16)) table.className = 'long';
     }
-    // Show the sticky "On this page" subnav once the visitor scrolls past the header.
-    const header = document.querySelector('.doc-header'), sectionsNav = document.querySelector('.sections');
-    if (header && sectionsNav) {
-      new IntersectionObserver(([entry]) => {
-        sectionsNav.classList.toggle('visible', !entry.isIntersecting);
-      }, { threshold: 0 }).observe(header);
+    // Keep the section list in view, and mark the heading that is on screen.
+    const sectionsNav = document.querySelector('.sections');
+    if (sectionsNav) {
+      const track = sectionsNav.querySelector('.sections-track');
+      const links = [...track.querySelectorAll('a')];
+      const heads = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1)))).filter(Boolean);
+      const fade = () => {
+        track.classList.toggle('fade-left', track.scrollLeft > 2);
+        track.classList.toggle('fade-right', track.scrollWidth - track.clientWidth - track.scrollLeft > 2);
+      };
+      const reveal = (link) => {
+        const left = link.offsetLeft - 28;
+        const right = link.offsetLeft + link.offsetWidth + 28;
+        if (left < track.scrollLeft) track.scrollLeft = Math.max(0, left);
+        else if (right > track.scrollLeft + track.clientWidth) track.scrollLeft = right - track.clientWidth;
+      };
+      let active = null;
+      const mark = () => {
+        const edge = sectionsNav.getBoundingClientRect().bottom + 32;
+        let head = heads[0];
+        for (const heading of heads) if (heading.getBoundingClientRect().top <= edge) head = heading;
+        if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) head = heads[heads.length - 1];
+        const link = head && links.find((item) => item.hash === '#' + head.id);
+        if (!link || link === active) return;
+        active?.removeAttribute('aria-current');
+        link.setAttribute('aria-current', 'location');
+        active = link;
+        reveal(link);
+        fade();
+      };
+      track.addEventListener('scroll', fade, { passive: true });
+      new ResizeObserver(() => { fade(); mark(); }).observe(track);
+      addEventListener('scroll', mark, { passive: true });
+      addEventListener('hashchange', mark);
+      fade();
+      mark();
     }
     // On a short window, keep the current page in sight in the list.
     const list = document.querySelector('.toc'), current = list.querySelector('[aria-current]');
@@ -239,15 +271,15 @@ const jsonLd = [
     align-items: center;
     gap: 8px;
     font-size: 11px;
-    color: var(--muted);
+    color: var(--accent);
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
   .toc-title::before {
     content: "";
-    width: 3px;
-    height: 3px;
-    background: var(--accent);
+    width: 5px;
+    height: 5px;
+    background: #ff3546;
     flex: none;
   }
   .toc a {
@@ -287,32 +319,70 @@ const jsonLd = [
     top: 0;
     z-index: 4;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 0 20px;
-    max-height: 0;
-    margin: 0;
-    padding: 0;
-    overflow: hidden;
-    opacity: 0;
-    pointer-events: none;
+    margin: 0 -8px 20px;
+    padding: 0 8px;
+    align-items: stretch;
     background: rgba(9, 9, 9, 0.92);
     backdrop-filter: blur(8px);
-    border-bottom: 1px solid transparent;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     font: 14px/1.4 var(--display);
-    transition: opacity 160ms ease, max-height 160ms ease;
   }
-  .sections.visible {
-    max-height: 120px;
-    margin: 0 -8px 20px;
-    padding: 6px 8px;
-    opacity: 1;
-    pointer-events: auto;
-    border-bottom-color: rgba(255, 255, 255, 0.08);
+  .sections span {
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 12px 0 11px;
+    color: var(--muted);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
   }
-  .sections span { padding: 6px 0; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
-  .content .sections a { padding: 6px 0; color: var(--soft); text-decoration: none; }
-  .content .sections a:hover { color: var(--ink); }
+  .sections-track {
+    display: flex;
+    align-items: stretch;
+    gap: 0 20px;
+    min-width: 0;
+    flex: 1;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .sections-track::-webkit-scrollbar { display: none; }
+  .sections-track.fade-left {
+    mask-image: linear-gradient(90deg, transparent, #000 28px);
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px);
+  }
+  .sections-track.fade-right {
+    mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  }
+  .sections-track.fade-left.fade-right {
+    mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+  }
+  .content .sections a {
+    position: relative;
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 12px 0 11px;
+    color: var(--soft);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .content .sections a:hover,
+  .content .sections a[aria-current] { color: var(--ink); }
+  .content .sections a[aria-current]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: var(--accent);
+  }
   .content h3 { margin: 32px 0 10px; font: 22px/1.3 var(--display); color: var(--ink); }
   .content :is(h2, h3)[id] { scroll-margin-top: 68px; }
   .content a.anchor {
@@ -480,7 +550,8 @@ const jsonLd = [
       background: var(--bg);
     }
     /* The page dissolves as it scrolls under the bar. */
-    .toc::after {
+    .toc::after,
+    .sections::after {
       content: "";
       position: absolute;
       top: 100%;
@@ -491,6 +562,7 @@ const jsonLd = [
       image-rendering: pixelated;
       pointer-events: none;
     }
+    .docs-layout:has(.sections) .toc::after { content: none; }
     .toc .toc-toggle, .toc .toc-toggle:enabled:is(:hover, :focus-visible, :active) {
       display: flex;
       align-items: center;
@@ -530,7 +602,9 @@ const jsonLd = [
     .toc-title { grid-column: 1 / -1; margin: 0; font-size: 14px; letter-spacing: 0.04em; }
     .toc a { padding: 12px 0 11px; font-size: 16px; line-height: 21px; }
     .toc a[aria-current]::after { bottom: 5px; }
-    .content :is(h2, h3) { scroll-margin-top: 72px; }
+    .sections { top: 52px; z-index: 2; }
+    .sections::after { left: calc(-1 * var(--gutter)); right: calc(-1 * var(--gutter)); }
+    .content :is(h2, h3)[id] { scroll-margin-top: 112px; }
   }
   @media (max-width: 1023px) and (scripting: none) {
     .toc { position: static; }

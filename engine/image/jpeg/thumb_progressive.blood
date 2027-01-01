@@ -251,31 +251,69 @@ priv fn first_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, coun
     let fast: Vec<u32> = if count >= 8192 { ac_prefix(table, band.al) } else { [] }
     let prefix = !track && !band.cropped && band.side == 2 && band.ss == 1 && band.se == 5 && count >= 65536
     let packed: Vec<u64> = if prefix { band_prefix(table, band) } else { [] }
-    for _ in 0..count {
+    let left = count
+    while left > 0 {
+        // First scans leave the skipped coefficients at zero, even across padded rows.
+        if run_left > 0 {
+            let skip = std.num.min<u64>(run_left, left)
+            mx += skip
+            if mx >= cols {
+                row += mx / cols * stride
+                mx %= cols
+            }
+            left -= skip
+            run_left = 0
+            continue
+        }
+        left -= 1
         if p >= bits.limit { p = bits.refill(data, p) }
         let piece = bits.view()
         let block = row + mx
         mx += 1
         if mx == cols { mx = 0; row += stride }
-        if run_left > 0 { run_left -= 1; continue }
         let fresh: u64 = 0
         let k = band.ss
+        let win = window(piece, p)
+        let available = 64 - (p & 31)
         if prefix {
-            let entry = packed[window(piece, p) >> 52]
+            let entry = packed[win >> 52]
+            win = win << (entry & 15)
+            available -= entry & 15
             p += entry & 15
             k = ((entry >> 4) & 15).to_u32()
             run_left = (entry >> 8) & 255
             low[block * 4 + 1] = (entry >> 16).to_i16()
             low[block * 4 + 2] = (entry >> 32).to_i16()
             low[block * 4 + 3] = (entry >> 48).to_i16()
+            // Finish short codes still in this window. Only dense 2x2 blocks
+            // reach here, and no later scan needs a nonzero mask.
+            while k <= 5 && available >= 11 {
+                let short = fast[win >> 53]
+                if short == 0 { break }
+                let used = (short & 15).to_u64()
+                p += used
+                if short & 16 != 0 { k = 6; break }
+                k += (short >> 8) & 15
+                if k > 5 { fail image.Error.Malformed }
+                let slot = band.slots[k].to_u64()
+                if slot < 4 { low[block * 4 + slot] = (short >> 16).to_i16() }
+                k += 1
+                win = win << used
+                available -= used
+            }
         }
         while k <= band.se {
-            let win = window(piece, p)
+            if available < 31 {
+                win = window(piece, p)
+                available = 64 - (p & 31)
+            }
             if fast.len() > 0 {
                 let entry = fast[win >> 53]
                 if entry != 0 {
                     p += (entry & 15).to_u64()
                     if entry & 16 != 0 { break }
+                    win = win << (entry & 15).to_u64()
+                    available -= (entry & 15).to_u64()
                     k += (entry >> 8) & 15
                     if k > band.se { fail image.Error.Malformed }
                     let here = 1u64 << k.to_u64()
@@ -293,6 +331,7 @@ priv fn first_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, coun
             let size = ((e >> 8) & 15).to_u64()
             win = win << length
             p += length
+            available = 0
             if size == 0 {
                 if run == 15 { k += 16; continue }
                 run_left = (1u64 << run.to_u64()) + ((win >> 1) >> (63 - run.to_u64())) - 1
@@ -336,7 +375,7 @@ priv fn dc_difference(piece: [u8], p: u64, table: view SymbolTable, fast: [i16],
     let value = fast[win >> 53].to_i32()
     if value != 0 {
         let bits = value & 15
-        return (pred + (value - bits) / 16, p + bits.to_u64())
+        return (pred + (value >> 4), p + bits.to_u64())
     }
     let code = next_symbol(table, win)?
     let length = (code & 31).to_u64()
@@ -357,15 +396,32 @@ priv fn dc_triple(piece: [u8], p: u64, table: view SymbolTable, fast: [i16], pre
     let c = fast[(win << (ab + bb).to_u64()) >> 53].to_i32()
     let cb = c & 15
     if a != 0 && b != 0 && c != 0 {
-        let x = pred + (a - ab) / 16
-        let y = x + (b - bb) / 16
-        let z = y + (c - cb) / 16
+        let x = pred + (a >> 4)
+        let y = x + (b >> 4)
+        let z = y + (c >> 4)
         return (x, y, z, p + (ab + bb + cb).to_u64())
     }
     let (x0, p0) = dc_difference(piece, p, table, fast, pred)?
     let (x1, p1) = dc_difference(piece, p0, table, fast, x0)?
     let (x2, p2) = dc_difference(piece, p1, table, fast, x1)?
     (x0, x1, x2, p2)
+}
+
+/// Combine two short DC differences from the current scan. Each signed
+/// half-word stores a difference above four low bits. The bottom nibble
+/// holds the total length of the pair. Zero requests the general path.
+@overflow(wrap)
+priv fn dc_pairs(a: [i16], b: [i16]) -> Vec<u32> {
+    let pairs: Vec<u32> = Vec.filled(4096, 0)
+    for i in 0..pairs.len() {
+        let first = a[i >> 1].to_u16().to_u32()
+        let used = first & 15
+        if used == 0 { continue }
+        let next = b[((i << used.to_u64()) >> 1) & 2047].to_u16().to_u32()
+        let length = used + (next & 15)
+        if next != 0 && length <= 12 { pairs[i] = (first & 65520) | (next << 16) | length }
+    }
+    move pairs
 }
 
 /// Interleaved 4:2:0 with dense storage. Each MCU has a 2x2 square of
@@ -377,6 +433,9 @@ priv fn dc_420(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64
     let p = from
     let fast: Vec<Vec<i16>> = []
     if !refine { for table in tables { fast.push(dc_prefix(table)) } }
+    let pair = !refine && count >= 16384
+    let yy: Vec<u32> = if pair { dc_pairs(fast[0], fast[0]) } else { [] }
+    let uv: Vec<u32> = if pair { dc_pairs(fast[1], fast[2]) } else { [] }
     let y: i32 = 0
     let u: i32 = 0
     let v: i32 = 0
@@ -399,15 +458,34 @@ priv fn dc_420(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64
             sparse[1].low[m * us] |= (((mask >> 1) & 1) << al).to_i16()
             sparse[2].low[m * vs] |= ((mask & 1) << al).to_i16()
         } else {
-            let (y0, y1, y2, p2) = dc_triple(piece, p, tables[0], fast[0], y)?
-            let (y3, p3) = dc_difference(piece, p2, tables[0], fast[0], y2)?
-            let (u0, p4) = dc_difference(piece, p3, tables[1], fast[1], u)?
-            let (v0, p5) = dc_difference(piece, p4, tables[2], fast[2], v)?
-            y = y3; u = u0; v = v0; p = p5
-            sparse[0].low[a] = (y0 << al).to_i16()
-            sparse[0].low[a + ys] = (y1 << al).to_i16()
-            sparse[0].low[a + row] = (y2 << al).to_i16()
-            sparse[0].low[a + row + ys] = (y3 << al).to_i16()
+            let win = window(piece, p)
+            let t = if pair { yy[win >> 52] } else { 0u32 }
+            let off = t & 15
+            let w = if pair { yy[(win << off.to_u64()) >> 52] } else { 0u32 }
+            let end = p + (off + (w & 15)).to_u64()
+            let z = if pair { uv[window(piece, end) >> 52] } else { 0u32 }
+            if t != 0 && w != 0 && z != 0 {
+                let y0 = y + (t.to_i16().to_i32() >> 4)
+                let y1 = y0 + (t.to_i32() >> 20)
+                let y2 = y1 + (w.to_i16().to_i32() >> 4)
+                y = y2 + (w.to_i32() >> 20)
+                u += z.to_i16().to_i32() >> 4
+                v += z.to_i32() >> 20
+                p = end + (z & 15).to_u64()
+                sparse[0].low[a] = (y0 << al).to_i16()
+                sparse[0].low[a + ys] = (y1 << al).to_i16()
+                sparse[0].low[a + row] = (y2 << al).to_i16()
+            } else {
+                let (y0, y1, y2, p2) = dc_triple(piece, p, tables[0], fast[0], y)?
+                let (y3, p3) = dc_difference(piece, p2, tables[0], fast[0], y2)?
+                let (u0, p4) = dc_difference(piece, p3, tables[1], fast[1], u)?
+                let (v0, p5) = dc_difference(piece, p4, tables[2], fast[2], v)?
+                y = y3; u = u0; v = v0; p = p5
+                sparse[0].low[a] = (y0 << al).to_i16()
+                sparse[0].low[a + ys] = (y1 << al).to_i16()
+                sparse[0].low[a + row] = (y2 << al).to_i16()
+            }
+            sparse[0].low[a + row + ys] = (y << al).to_i16()
             sparse[1].low[m * us] = (u << al).to_i16()
             sparse[2].low[m * vs] = (v << al).to_i16()
         }
