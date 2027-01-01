@@ -1,0 +1,518 @@
+---
+---
+<figure class="decode-compare" data-decode-compare hidden>
+  <div class="organic-rule" aria-hidden="true"></div>
+  <figcaption>
+    <b>A 24-megapixel photo, two ways</b>
+    <span>Play it, or drag the bar. Most tools keep every pixel until the shrink. Micrograph keeps a few rows.</span>
+  </figcaption>
+  <div class="decode-toolbar">
+    <button type="button" data-play>Play</button>
+    <div class="decode-speed" role="group" aria-label="Playback speed">
+      <button type="button" data-speed="1" aria-pressed="true">1×</button>
+      <button type="button" data-speed="0.25" aria-pressed="false">0.25×</button>
+      <button type="button" data-speed="0.1" aria-pressed="false">0.1×</button>
+    </div>
+    <label class="decode-scrub">
+      <span class="decode-scrub-label">Progress</span>
+      <input type="range" min="0" max="1000" value="0" data-scrub aria-valuetext="Start" />
+    </label>
+  </div>
+  <div class="decode-pair">
+    <section class="decode-side" data-side="typical">
+      <h3>Typical decoder</h3>
+      <p class="decode-stage" data-stage>Waiting</p>
+      <canvas data-source width="180" height="270" role="img" aria-label="Typical decoder holding the whole photo"></canvas>
+      <p class="decode-hold">Holds every decoded row</p>
+      <div class="decode-meter">
+        <span>Pixels in memory</span>
+        <b data-memory>0 MB</b>
+        <i data-bar></i>
+      </div>
+      <div class="decode-time">
+        <span>Time</span>
+        <b data-time>0 ms</b>
+      </div>
+      <div class="decode-out">
+        <canvas data-out width="68" height="102" role="img" aria-label="Typical decoder result"></canvas>
+        <span>
+          <span data-out-label>No result yet</span>
+          <span data-quality hidden></span>
+        </span>
+      </div>
+    </section>
+    <section class="decode-side is-ours" data-side="micrograph">
+      <h3>Micrograph</h3>
+      <p class="decode-stage" data-stage>Waiting</p>
+      <canvas data-source width="180" height="270" role="img" aria-label="Micrograph holding a few rows"></canvas>
+      <p class="decode-hold">Holds a few rows, then drops them</p>
+      <div class="decode-meter">
+        <span>Pixels in memory</span>
+        <b data-memory>0.04 MB</b>
+        <i data-bar></i>
+      </div>
+      <div class="decode-time">
+        <span>Time</span>
+        <b data-time>0 ms</b>
+      </div>
+      <div class="decode-out">
+        <canvas data-out width="68" height="102" role="img" aria-label="Micrograph result"></canvas>
+        <span>
+          <span data-out-label>No result yet</span>
+          <span data-quality hidden></span>
+        </span>
+      </div>
+    </section>
+  </div>
+  <p class="decode-note" data-note>Fit inside 2048 px. A typical decoder still unpacks all 24 megapixels. Micrograph reads this JPEG at 1/2 size, then shrinks. Times are rough, from native Sharp and native Micrograph on this photo. SSIMULACRA2 compares each result with a careful Sharp resize, where 100 is the same.</p>
+  <div class="organic-rule" aria-hidden="true"></div>
+</figure>
+
+<script>
+  const fig = document.querySelector('[data-decode-compare]');
+  const slot = document.querySelector('.decode-slot');
+  if (fig instanceof HTMLElement && slot) slot.replaceWith(fig);
+  if (fig instanceof HTMLElement) fig.hidden = false;
+
+  if (fig instanceof HTMLElement) {
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const playBtn = fig.querySelector('[data-play]');
+    const speedBtns = [...fig.querySelectorAll('[data-speed]')];
+    const scrub = fig.querySelector('[data-scrub]');
+    const note = fig.querySelector('[data-note]');
+    const sides = [...fig.querySelectorAll('.decode-side')].map((el) => ({
+      el,
+      ours: el.classList.contains('is-ours'),
+      source: el.querySelector('[data-source]'),
+      out: el.querySelector('[data-out]'),
+      stage: el.querySelector('[data-stage]'),
+      memory: el.querySelector('[data-memory]'),
+      time: el.querySelector('[data-time]'),
+      bar: el.querySelector('[data-bar]'),
+      outLabel: el.querySelector('[data-out-label]'),
+      quality: el.querySelector('[data-quality]'),
+    }));
+
+    const PHOTO = { w: 4000, h: 6000, mp: 24, fullMb: 72 };
+    const SIZE = { decode: '1/2', outW: 1365, outH: 2048 };
+    const TIME = { typical: 470, ours: 55 };
+    const QUALITY = { typical: 84.8, ours: 82.6 };
+    const OURS_MB = 0.04;
+    const TYPICAL_DONE = 0.9;
+    const OURS_DONE = TYPICAL_DONE * TIME.ours / TIME.typical;
+    const PLAY_MS = TIME.typical / TYPICAL_DONE;
+    const COLS = 40;
+    const ROWS = 60;
+    const WINDOW = 6;
+
+    let progress = reduce ? 1 : 0;
+    let playing = false;
+    let speed = 1;
+    let raf = 0;
+    let last = 0;
+    let photo = null;
+    let cells = null;
+
+    const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+
+    function samplePhoto(img) {
+      const board = document.createElement('canvas');
+      board.width = COLS;
+      board.height = ROWS;
+      const ctx = board.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, 0, 0, COLS, ROWS);
+      return ctx.getImageData(0, 0, COLS, ROWS).data;
+    }
+
+    function fitCanvas(canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2, devicePixelRatio || 1);
+      const w = Math.max(1, Math.round(rect.width * dpr));
+      const h = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      return canvas.getContext('2d');
+    }
+
+    const lift = (v) => Math.min(255, Math.round(255 * (v / 255) ** 0.7));
+
+    function sample(x, y, cols, rows) {
+      const sx = Math.min(COLS - 1, Math.floor((x + 0.5) / cols * COLS));
+      const sy = Math.min(ROWS - 1, Math.floor((y + 0.5) / rows * ROWS));
+      const i = (sy * COLS + sx) * 4;
+      return [lift(cells[i]), lift(cells[i + 1]), lift(cells[i + 2])];
+    }
+
+    function paintSource(side, state) {
+      const ctx = fitCanvas(side.source);
+      const { width, height } = side.source;
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = '#12080a';
+      ctx.fillRect(0, 0, width, height);
+      if (!cells) return;
+
+      const cols = side.ours ? 32 : COLS;
+      const rows = side.ours ? 48 : ROWS;
+      const gap = Math.max(1, Math.round(width / (cols * 8)));
+      const cw = (width - gap) / cols;
+      const ch = (height - gap) / rows;
+      const scan = state.scan / ROWS * rows;
+      const windowRows = side.ours ? Math.max(2, Math.round(WINDOW / ROWS * rows)) : rows;
+      const heldFrom = side.ours ? Math.max(0, scan - windowRows) : 0;
+      const done = state.phase === 'done';
+
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+          const decoded = y < scan;
+          const live = !done && y >= Math.floor(scan) && y < Math.ceil(scan + 0.001) && scan < rows;
+          const held = side.ours ? (!done && y >= heldFrom && y < scan + 0.001) : decoded;
+          let [r, g, b] = sample(x, y, cols, rows);
+          if ((!decoded && !live) || (side.ours && !held)) {
+            r = 22; g = 12; b = 14;
+          }
+          ctx.fillStyle = `rgb(${r} ${g} ${b})`;
+          ctx.fillRect(gap + x * cw, gap + y * ch, Math.max(1, cw - gap), Math.max(1, ch - gap));
+          if (live || held && side.ours) {
+            ctx.fillStyle = live ? 'rgba(255, 53, 70, 0.34)' : 'rgba(255, 53, 70, 0.12)';
+            ctx.fillRect(gap + x * cw, gap + y * ch, Math.max(1, cw - gap), Math.max(1, ch - gap));
+          }
+        }
+      }
+
+      if (scan > 0 && scan < rows) {
+        const y = gap + scan * ch;
+        ctx.fillStyle = '#ff3546';
+        ctx.fillRect(0, y - 1, width, 2);
+      }
+    }
+
+    function paintOut(side, filled) {
+      const ctx = fitCanvas(side.out);
+      const { width, height } = side.out;
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = '#12080a';
+      ctx.fillRect(0, 0, width, height);
+      if (!photo || filled <= 0) return;
+      const h = Math.round(height * filled);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(photo, 0, 0, PHOTO.w, PHOTO.h * filled, 0, 0, width, h);
+    }
+
+    const ms = (value) => `${Math.round(value)} ms`;
+
+    function typicalState(t) {
+      if (t <= 0) return { phase: 'wait', scan: 0, fill: 0, mb: 0, stage: 'Waiting', memory: '0 MB', time: '0 ms' };
+      if (t < 0.62) {
+        const u = t / 0.62;
+        return { phase: 'decode', scan: u * ROWS, fill: 0, mb: u * PHOTO.fullMb, stage: 'Decoding every pixel', memory: `${(u * PHOTO.fullMb).toFixed(1)} MB`, time: ms(u * 0.62 / TYPICAL_DONE * TIME.typical) };
+      }
+      if (t < TYPICAL_DONE) {
+        const u = (t - 0.62) / 0.28;
+        return { phase: 'shrink', scan: ROWS, fill: u, mb: PHOTO.fullMb, stage: 'Shrinking the full image', memory: `${PHOTO.fullMb} MB`, time: ms(t / TYPICAL_DONE * TIME.typical) };
+      }
+      return { phase: 'done', scan: ROWS, fill: 1, mb: PHOTO.fullMb, stage: 'Done, after holding 72 MB', memory: `${PHOTO.fullMb} MB`, time: `about ${TIME.typical} ms` };
+    }
+
+    function oursState(t) {
+      if (t <= 0) return { phase: 'wait', scan: 0, fill: 0, mb: OURS_MB, stage: 'Waiting', memory: `${OURS_MB} MB`, time: '0 ms' };
+      if (t < OURS_DONE) {
+        const u = t / OURS_DONE;
+        return { phase: 'stream', scan: u * ROWS, fill: u, mb: OURS_MB, stage: `Decoding at ${SIZE.decode}, shrinking as it goes`, memory: `${OURS_MB} MB`, time: ms(u * TIME.ours) };
+      }
+      return { phase: 'done', scan: ROWS, fill: 1, mb: OURS_MB, stage: 'Done, without a full raster', memory: `${OURS_MB} MB`, time: `about ${TIME.ours} ms` };
+    }
+
+    function render() {
+      const typical = typicalState(progress);
+      const ours = oursState(progress);
+      for (const side of sides) {
+        const state = side.ours ? ours : typical;
+        paintSource(side, state);
+        paintOut(side, state.fill);
+        side.stage.textContent = state.stage;
+        side.memory.textContent = state.memory;
+        side.time.textContent = state.time;
+        side.bar.style.setProperty('--fill', `${clamp(state.mb / PHOTO.fullMb, 0.02, 1) * 100}%`);
+        side.outLabel.textContent = state.fill <= 0 ? 'No result yet' : state.fill < 1 ? 'Writing the result' : `${SIZE.outW} × ${SIZE.outH}`;
+        side.quality.hidden = state.fill < 1;
+        side.quality.textContent = state.fill < 1 ? '' : `SSIMULACRA2 ${side.ours ? QUALITY.ours : QUALITY.typical}`;
+        side.el.classList.toggle('is-busy', state.phase !== 'wait' && state.phase !== 'done');
+        side.el.classList.toggle('is-done', state.phase === 'done');
+      }
+      scrub.value = String(Math.round(progress * 1000));
+      scrub.style.setProperty('--progress', `${progress * 100}%`);
+      scrub.ariaValueText = progress <= 0 ? 'Start' : progress >= 1 ? 'Finished' : `${Math.round(progress * 100)} percent`;
+      playBtn.textContent = playing ? 'Pause' : progress >= 1 ? 'Replay' : 'Play';
+      note.textContent = 'Fit inside 2048 px. A typical decoder still unpacks all 24 megapixels. Micrograph reads this JPEG at 1/2 size, then shrinks. Times are rough, from native Sharp and native Micrograph on this photo. SSIMULACRA2 compares each result with a careful Sharp resize, where 100 is the same.';
+    }
+
+    function stop() {
+      playing = false;
+      last = 0;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      render();
+    }
+
+    function tick(now) {
+      if (!playing) return;
+      if (!last) last = now;
+      progress = clamp(progress + (now - last) * speed / PLAY_MS, 0, 1);
+      last = now;
+      render();
+      if (progress >= 1) stop();
+      else raf = requestAnimationFrame(tick);
+    }
+
+    function play() {
+      if (progress >= 1) progress = 0;
+      playing = true;
+      last = 0;
+      playBtn.textContent = 'Pause';
+      raf = requestAnimationFrame(tick);
+    }
+
+    playBtn.addEventListener('click', () => { if (playing) stop(); else play(); });
+    for (const btn of speedBtns) {
+      btn.addEventListener('click', () => {
+        speed = Number(btn.dataset.speed);
+        for (const other of speedBtns) other.setAttribute('aria-pressed', String(other === btn));
+      });
+    }
+    scrub.addEventListener('input', () => {
+      playing = false;
+      last = 0;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      progress = Number(scrub.value) / 1000;
+      render();
+    });
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = '/examples/glasses.jpg';
+    img.decode().then(() => {
+      photo = img;
+      cells = samplePhoto(img);
+      render();
+    }).catch(() => render());
+
+    new ResizeObserver(() => render()).observe(fig);
+    render();
+
+    if (!reduce) {
+      const watch = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting || progress > 0 || playing) return;
+        watch.disconnect();
+        play();
+      }, { threshold: 0.45 });
+      watch.observe(fig);
+    }
+  }
+</script>
+
+<style>
+  .decode-compare {
+    margin: 28px 0 8px;
+    padding: 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .decode-compare > .organic-rule { margin: 0; }
+  :global(#sheet.live) .decode-compare { border-color: transparent; }
+  .decode-compare figcaption {
+    display: grid;
+    gap: 6px;
+    margin: 18px 0 20px;
+  }
+  .decode-compare figcaption b {
+    color: var(--ink);
+    font: 20px/1.3 var(--display);
+    font-weight: 400;
+  }
+  .decode-compare figcaption span,
+  .decode-note,
+  .decode-stage,
+  .decode-hold,
+  .decode-out span,
+  .decode-meter span,
+  .decode-time span {
+    color: var(--soft);
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .decode-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 14px 24px;
+    margin-bottom: 22px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  :global(#sheet.live) .decode-toolbar { border-bottom-color: rgba(255, 255, 255, 0.08); }
+  .decode-toolbar button { min-height: 40px; padding: 8px 16px; }
+  .decode-toolbar [data-play] { width: 5.5rem; padding-left: 0; padding-right: 0; }
+  .decode-speed {
+    display: flex;
+    gap: 6px;
+  }
+  .decode-speed button {
+    min-width: 52px;
+    padding: 8px 10px;
+  }
+  .decode-speed button[aria-pressed='true'] {
+    color: var(--ink);
+    border-color: var(--accent);
+    background: var(--hover);
+  }
+  .decode-scrub {
+    display: grid;
+    gap: 8px;
+    flex: 1 1 180px;
+    min-width: 0;
+    color: var(--muted);
+    font: 13px/1.3 var(--display);
+  }
+  .decode-scrub input {
+    width: 100%;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    background:
+      linear-gradient(var(--accent), var(--accent)) 0 50% / var(--progress, 0%) 3px no-repeat,
+      linear-gradient(#221416, #221416) 0 50% / 100% 3px no-repeat;
+    accent-color: var(--accent);
+    appearance: none;
+  }
+  .decode-scrub input::-webkit-slider-runnable-track {
+    height: 3px;
+    background: transparent;
+  }
+  .decode-scrub input::-webkit-slider-thumb {
+    appearance: none;
+    width: 11px;
+    height: 11px;
+    margin-top: -4px;
+    background: var(--accent);
+    border: 0;
+  }
+  .decode-scrub input::-moz-range-track {
+    height: 3px;
+    background: transparent;
+    border: 0;
+  }
+  .decode-scrub input::-moz-range-thumb {
+    width: 11px;
+    height: 11px;
+    background: var(--accent);
+    border: 0;
+    border-radius: 0;
+  }
+  .decode-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 28px 40px;
+  }
+  .decode-side { min-width: 0; padding: 4px 0 8px; }
+  .decode-side h3 {
+    margin: 0 0 4px;
+    font: 18px/1.3 var(--display);
+    color: var(--ink);
+  }
+  .decode-side.is-ours h3 { color: var(--accent); }
+  .decode-stage {
+    margin: 0 0 12px;
+    min-height: 2.9em;
+    font-family: var(--display);
+  }
+  .decode-side canvas[data-source] {
+    display: block;
+    width: min(100%, 340px);
+    height: auto;
+    aspect-ratio: 2 / 3;
+    background: var(--slab, #170b0e);
+    border: 1px solid var(--line);
+    image-rendering: pixelated;
+  }
+  .decode-hold {
+    margin: 10px 0 0;
+    max-width: 340px;
+    color: var(--muted);
+    font: 14px/1.4 var(--display);
+  }
+  .decode-meter {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px 12px;
+    margin-top: 14px;
+    max-width: 340px;
+    font-variant-numeric: tabular-nums;
+  }
+  .decode-meter span,
+  .decode-time span { font-family: var(--display); }
+  .decode-meter b,
+  .decode-time b {
+    color: var(--ink);
+    font: 15px/1.4 var(--display);
+    font-weight: 400;
+  }
+  .decode-side.is-ours .decode-meter b,
+  .decode-side.is-ours .decode-time b { color: var(--accent); }
+  .decode-time {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px 12px;
+    margin-top: 10px;
+    max-width: 340px;
+    font-variant-numeric: tabular-nums;
+  }
+  .decode-meter i {
+    grid-column: 1 / -1;
+    display: block;
+    height: 12px;
+    background:
+      linear-gradient(var(--accent), var(--accent)) 0 0 / var(--fill, 2%) 100% no-repeat,
+      #221416;
+  }
+  .decode-side:not(.is-ours) .decode-meter i {
+    background:
+      linear-gradient(var(--rest), var(--rest)) 0 0 / var(--fill, 2%) 100% no-repeat,
+      #221416;
+  }
+  .decode-out {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .decode-out canvas {
+    width: 96px;
+    height: 144px;
+    background: var(--slab, #170b0e);
+    border: 1px solid var(--line);
+    image-rendering: auto;
+  }
+  .decode-out > span {
+    display: grid;
+    gap: 2px;
+  }
+  .decode-out span { font-family: var(--display); }
+  .decode-out [data-quality] {
+    color: var(--muted);
+    font: 14px/1.4 var(--display);
+  }
+  .decode-note { margin: 18px 0 16px; }
+  @media (max-width: 640px) {
+    .decode-pair { grid-template-columns: 1fr; }
+    .decode-stage { min-height: 0; }
+    .decode-side { padding: 8px 0; }
+    .decode-speed { width: 100%; }
+    .decode-speed button { flex: 1 1 0; }
+    .decode-side canvas[data-source],
+    .decode-meter,
+    .decode-time { max-width: none; width: min(100%, 340px); }
+  }
+</style>

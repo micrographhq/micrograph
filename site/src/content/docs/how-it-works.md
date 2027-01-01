@@ -8,9 +8,11 @@ order: 13
 
 ## Streaming decode and resize
 
-Most tools decode a whole image, then shrink it. A 24-megapixel image takes about 72 MB that way. Micrograph shrinks while it decodes, and holds only a few rows at a time where the format allows it.
+Most tools decode a whole image, then shrink it. They hold the photo in memory more than once, and a 24-megapixel image takes about 72 MB for the decoded pixels alone. Micrograph shrinks while it decodes, and holds only a few rows at a time where the format allows it.
 
-It is written in [Blood](https://blood-lang.org) and compiled to WebAssembly. See [how it compares](/compare) with other libraries.
+<div class="decode-slot"></div>
+
+It is written in [Blood](https://blood-lang.org) and compiled to native code and to WebAssembly. On most Linux servers the [Node image server](/docs/server-node/) runs the native build. See [how it compares](/compare) with other libraries.
 
 ## How each format is decoded
 
@@ -24,7 +26,7 @@ JPEG output uses compression tables fitted to each image, so files are smaller a
 
 ## Memory usage by format
 
-The file itself is always in memory, plus a few rows. A PNG is read from it in small pieces, and other files are copied to WebAssembly memory first. Some kinds need more:
+The file itself is always in memory, plus a few rows. A PNG is read from it in small pieces, and other files are copied into the engine first. Some kinds need more:
 
 | Input | Extra memory for each pixel of the original |
 | --- | --- |

@@ -51,6 +51,18 @@ The import is an object that describes the image and its copies:
 
 Images are turned upright and never enlarged at build time (use `@micrograph/core` with `enlarge: true` if you need upscaling). An animated image gives its first frame. One with transparency gets no BlurHash, which would show through it.
 
+## TypeScript
+
+Add this line to a file such as `src/vite-env.d.ts`. The types need `micrograph` to come last in the import.
+
+```ts
+/// <reference types="@micrograph/vite/client" />
+```
+
+## Build performance
+
+Finished images are kept in `node_modules/.vite/micrograph`, so the next build makes only what changed. Keep that folder between builds on your build server too. It is safe to delete.
+
 ## Settings
 
 These are the defaults for every image:
@@ -86,15 +98,3 @@ import logo from './logo.png?formats=webp,png&micrograph'; // JPEG would make tr
 - **`blurhash`** is made from the smallest copy. It can change a little when you change `widths`, `quality` or `formats`.
 - **`source-blurhash`** is made from your original image, so it stays the same whatever copies you make. With `aspect` it is made from the crop, so that the two line up.
 - **`none`** leaves it out.
-
-## TypeScript
-
-Add this line to a file such as `src/vite-env.d.ts`. The types need `micrograph` to come last in the import.
-
-```ts
-/// <reference types="@micrograph/vite/client" />
-```
-
-## Build performance
-
-Finished images are kept in `node_modules/.vite/micrograph`, so the next build makes only what changed. Keep that folder between builds on your build server too. It is safe to delete.

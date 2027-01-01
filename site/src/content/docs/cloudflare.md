@@ -218,6 +218,21 @@ export const Image = createImage({
 
 Sign only on a server, in pages or server components that are not rendered again in the browser. The key must never reach the browser. If your site is itself a Worker, signing needs the `nodejs_compat` flag.
 
+## Adding to an existing Worker
+
+```js
+import { resizer } from '@micrograph/cloudflare';
+
+const images = resizer();
+
+export default {
+  fetch(request, env, ctx) {
+    if (new URL(request.url).pathname.startsWith('/img/')) return images.fetch(request, env, ctx);
+    return new Response('The rest of your site');
+  },
+};
+```
+
 ## Settings
 
 ```js
@@ -248,21 +263,6 @@ export default resizer({
 | `browserTtl` | Browser lifetime in seconds for all public results, defaulting to one day or one year for versioned URLs. 0 sends no-store |
 | `edgeTtl` | Cloudflare lifetime in seconds for all resized results, defaulting to one day or one year for versioned URLs. 0 bypasses the result cache |
 | `originalTtl` | Cloudflare lifetime in seconds for originals. Defaults to one day. 0 reads storage on each resize |
-
-## Adding to an existing Worker
-
-```js
-import { resizer } from '@micrograph/cloudflare';
-
-const images = resizer();
-
-export default {
-  fetch(request, env, ctx) {
-    if (new URL(request.url).pathname.startsWith('/img/')) return images.fetch(request, env, ctx);
-    return new Response('The rest of your site');
-  },
-};
-```
 
 ## Troubleshooting
 

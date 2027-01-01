@@ -24,7 +24,7 @@ This is faster than one call for each, because the image is read only once. The 
 
 ## Worker pools in Node
 
-Create one pool when your app starts and reuse it across requests or jobs. Each worker thread runs Micrograph’s WebAssembly engine, keeping image processing off the main thread.
+Create one pool when your app starts and reuse it across requests or jobs. Each worker thread runs Micrograph’s WebAssembly engine, keeping image processing off the main thread. For a URL image server on Linux, the [Node image server](/docs/server-node/) uses the native engine instead.
 
 Pass image bytes as a `Buffer` or `Uint8Array`. This example checks headers first, then produces a WebP preview, a smart-cropped square thumbnail, and a [BlurHash](/docs/blurhash/) in a single decode:
 

@@ -75,6 +75,18 @@ For `getImageProps`, and the props of the [React](/docs/react/) and [Vue](/docs/
 | unoptimized | `true` uses `src` as it is |
 | provider | Another image service, for this image only |
 
+## Custom image providers
+
+A provider turns one size of an image into an address. It gets `src`, `width`, `height`, `fit`, `position`, `quality`, `format` and `version`, and some can be undefined. Return `null` to use an image as it is.
+
+```js
+const images = createMicrograph({
+  provider: ({ src, width, quality }) => `https://cdn.example.com/${src}?w=${width}&q=${quality}`,
+  formats: ['webp'],
+  maxEdge: 4000,
+});
+```
+
 ## Settings
 
 For `createMicrograph`, and `createImage` in React and Vue:
@@ -95,16 +107,4 @@ For the blurred placeholder, add the decoder (0.6 KB):
 import { decodeBlurhash } from '@micrograph/core/blurhash';
 
 const images = createMicrograph({ decodeBlurhash });
-```
-
-## Custom image providers
-
-A provider turns one size of an image into an address. It gets `src`, `width`, `height`, `fit`, `position`, `quality`, `format` and `version`, and some can be undefined. Return `null` to use an image as it is.
-
-```js
-const images = createMicrograph({
-  provider: ({ src, width, quality }) => `https://cdn.example.com/${src}?w=${width}&q=${quality}`,
-  formats: ['webp'],
-  maxEdge: 4000,
-});
 ```

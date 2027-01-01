@@ -14,7 +14,7 @@ export const GET: APIRoute = async () => {
 
   const header = `# Micrograph: Complete Documentation
 
-> Fast, low-memory JPEG, WebP and PNG thumbnails from JPEG, WebP, PNG and GIF images, written in Blood and compiled to one zero-import WebAssembly file. Runs in Node, browsers, Cloudflare Workers, React, Vue and Vite.
+> Fast, low-memory JPEG, WebP and PNG thumbnails from JPEG, WebP, PNG and GIF images, written in Blood and compiled to native code and to one zero-import WebAssembly file. Native runs on Linux; WebAssembly runs in Node, browsers, Cloudflare Workers, React, Vue and Vite.
 
 Website: ${SITE}
 Source code: https://github.com/micrographhq/micrograph

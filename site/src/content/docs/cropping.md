@@ -22,7 +22,7 @@ A point is `[x, y]`, from 0 to 1 across and down the upright image. The crop is 
 
 ## Face-aware smart crops
 
-`position: 'smart'` has face detection built into the same WebAssembly engine, with no separate models, extra packages or external APIs. It runs locally in Node, browsers and Cloudflare Workers, framing faces first and falling back to colour and detail when there are none.
+`position: 'smart'` has face detection built into the same engine, native or WebAssembly, with no separate models, extra packages or external APIs. It runs locally in Node, browsers, Cloudflare Workers and the Node image server, framing faces first and falling back to colour and detail when there are none.
 
 This banner is cut from a tall portrait, with `'center'` on the left and `'smart'` on the right:
 
@@ -55,7 +55,7 @@ import ana from './ana.jpg?widths=160,320&aspect=1:1&position=smart&micrograph';
 
 - Finds **frontal faces** from about a tenth of the image's longest side; misses profiles and some tilted, covered or small faces.
 - Keeps as many faces as fit (larger ones count more), or falls back to the most colourful, detailed area if none are found.
-- Runs locally in the same WebAssembly file with no model download or external API.
+- Runs locally in the same engine, native or WebAssembly, with no model download or external API.
 
 ## Crop to an exact region
 

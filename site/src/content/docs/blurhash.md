@@ -8,7 +8,7 @@ order: 4
 
 ## Generate a BlurHash
 
-A [BlurHash](https://blurha.sh) is a short text string that represents a blurred version of an image. Because Micrograph runs in both Node and browsers via WebAssembly, you can generate the 28-character string when an image is saved (client-side or server-side), store it in your database alongside the image URL, and display it until the real image loads.
+A [BlurHash](https://blurha.sh) is a short text string that represents a blurred version of an image. Because Micrograph runs in Node, browsers and the image servers, you can generate the 28-character string when an image is saved (client-side or server-side), store it in your database alongside the image URL, and display it until the real image loads.
 
 ![Red-lit portrait cropped to a square](/examples/crops/redlight-cover.webp) ![Blurred placeholder decoded from the BlurHash](/examples/crops/redlight-blurhash.webp)
 

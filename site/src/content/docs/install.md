@@ -1,7 +1,7 @@
 ---
 title: Get started
 nav: Get started
-description: Micrograph makes small copies of large images, quickly and in little memory. It is one WebAssembly file that runs in Node, browsers and Cloudflare Workers, powered by Blood (pre-alpha). While the internals evolve, we aim to keep the JavaScript APIs consistent across releases.
+description: Micrograph makes small copies of large images, quickly and in little memory. It is written in Blood (pre-alpha), as native code on most Linux servers and as one WebAssembly file in Node, browsers and Cloudflare Workers. While the internals evolve, we aim to keep the JavaScript APIs consistent across releases.
 group: Start
 order: 1
 ---
@@ -37,7 +37,7 @@ Next, see [sizes, crops and formats](/docs/options/), or [thread pools](/docs/ba
 | @micrograph/core | Resize images in Node, browsers or Workers (this page), [open RAW and HEIC](/docs/heic-raw/), and [show responsive images](/docs/responsive/) in any page |
 | [@micrograph/vite](/docs/vite/) | Resize the images you import when your site is built |
 | [@micrograph/cloudflare](/docs/cloudflare/) | Resize and sign images from R2 or S3-compatible buckets by URL |
-| [@micrograph/server-node](/docs/server-node/) | Resize and sign images from a folder, S3 or R2 by URL, on your own Node server |
+| [@micrograph/server-node](/docs/server-node/) | Resize and sign images from a folder, S3 or R2 by URL, on your own Node server, with the native engine on most Linux machines |
 | [@micrograph/react](/docs/react/) | Show responsive images in React |
 | [@micrograph/vue](/docs/vue/) | Show responsive images in Vue |
 | [@micrograph/moderation](/docs/moderation/) (Alpha) | Detect nudity and sexual content locally in images |
