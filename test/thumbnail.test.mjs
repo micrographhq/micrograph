@@ -426,6 +426,25 @@ const same = (a, b, message) => {
   }
 };
 
+test('WebP prediction preserves the last column across macroblock rows', () => {
+  // From the full-frame encoder, with one and four macroblocks across and a partial last row.
+  for (const [width, expected] of [
+    [13, '07a79c41074987b5c0d8d5dfcf3d017d4952758ab9b7a733c8758954c7909fe5'],
+    [49, 'ec8b674d752f6d90147a6dc6e339ecb964b0431e5d3ac627d768535d62726bba'],
+  ]) {
+    const output = engine.thumbnail(png(width, 67, 2, 8, noisy), { format: 'webp', quality: 80, size: 100 });
+    assert.equal(createHash('sha256').update(output).digest('hex'), expected);
+  }
+});
+
+test('WebP variants can mix filtered and unfiltered rows in either order', () => {
+  const input = engine.thumbnail(png(321, 241, 2, 8, noisy), { size: 400, format: 'webp', quality: 60 });
+  const requests = [{ size: 65 }, { size: 220, format: 'webp' }];
+  for (const jobs of [requests, requests.toReversed()]) {
+    assert.deepEqual(engine.variants(input, jobs), jobs.map(job => engine.thumbnail(input, job)));
+  }
+});
+
 test('read the same picture from every way of storing it as PNG', () => {
   const plain = png(150, 101, 2, 8, noisy);
   assert.deepEqual(dimensions(engine.thumbnail(plain)), [150, 101]);
