@@ -1,10 +1,11 @@
+import { sampleCache } from './sample-cache.js';
 import { load } from '../../micrograph.mjs';
 import { readBody } from '../../packages/cloudflare/body.mjs';
 import { readOptions } from '../../responsive/address.mjs';
 import { createImages } from '../../packages/cloudflare/images.mjs';
 import { createResizer } from '../../packages/cloudflare/resizer.mjs';
 import { createAlphabet } from './alphabet.js';
-import { examples, page, stored } from './page.js';
+import { examples, page, samplePaths, stored } from './page.js';
 
 const MAX_BYTES = 25 * 1024 * 1024;
 const exampleHeaders = { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' };
@@ -44,8 +45,25 @@ async function fromBucket(name, request, env, ctx, diagnostics = {}) {
 export function createHandler(wasm, cells) {
   const alphabet = createAlphabet(cells);
   const resize = createResizer(load, wasm);
-  const images = createImages(resize, { host: 'micrograph.dev', entrypoint: 'Images' });
-  return { fetch, images: images.cached };
+  const images = createImages(resize, { host: 'micrograph.dev', entrypoint: 'Images' }, undefined, sampleCache(stored, resize.prime));
+  return { fetch, images: images.cached, scheduled };
+
+  async function scheduled(_event, env, ctx) {
+    // Drain one response at a time so cold variants can share the original.
+    const failures = [];
+    for (const [name, , position] of stored) {
+      for (const path of samplePaths(name, position)) {
+        try {
+          const response = await images.fetch(new Request('https://micrograph.dev' + path), env, ctx, { prefetch: false });
+          await response.arrayBuffer();
+          if (!response.ok) failures.push(path + ' HTTP ' + response.status);
+        } catch (error) {
+          failures.push(path + ' ' + error.message);
+        }
+      }
+    }
+    if (failures.length) throw new Error('Sample warming failed for ' + failures.join(', '));
+  }
 
   // Answers with site/src/pages/500.astro if anything here throws, or with a line of text for a program.
   // Cloudflare's own page still shows when the Worker runs out of time or memory, because nothing here runs by then.

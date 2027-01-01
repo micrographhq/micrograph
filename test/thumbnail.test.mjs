@@ -791,3 +791,49 @@ test('JPEG codes fit the picture and stay valid at every size and quality', () =
     }
   }
 });
+
+test('reduced JPEG samples are reused only for compatible decodes of the same immutable input', async () => {
+  const demo = await load(readFileSync('micrograph.wasm'));
+  const { sample } = demo[Symbol.for('micrograph.internal')];
+  const input = readFileSync('test/fixtures/scans-progressive.jpg');
+  const check = (bytes, options, reuse) => {
+    const { result, decoded } = sample(bytes, options);
+    assert.deepEqual(result, engine.thumbnail(bytes, options));
+    assert.equal(decoded, reuse);
+  };
+  for (const size of [64, 128, 256]) {
+    check(input, { size }, false);
+    check(input, { size: size + 1, quality: 88 }, true);
+  }
+  check(input.slice().subarray(0), { size: 256 }, false);
+  check(wide, { size: 64 }, false);
+  check(input, { size: 64 }, false);
+  check(input, { size: 65 }, true);
+  check(input, { size: 65, crop: { left: 0, top: 0, width: 0.3, height: 0.3 } }, false);
+});
+
+test('progressive 4:2:0 fast paths match the previous decoder across reductions', () => {
+  // Pre-optimisation bytes, including an odd height and both refinement policies.
+  for (const [name, size, hash] of [
+    ['glasses', 480, 'e0971b523fe722d3eae5e89908b1d1110dbd74740e6ed77bc7d6c3ea1791e4de'],
+    ['glasses', 980, 'fb64aa6c9a648bcc83074f309e568da97d6d7a89baf487b9f45891917f00c417'],
+    ['glasses', 1024, '47d7544db6b3d768c2b9b9fa14444e765d3f2d82e97942ab4295fa95f5dbef92'],
+    ['railway', 1601, '9f5f5573f25f807b16818daf0b1cda965182f1c83260ce4471529b608330ba54'],
+  ]) {
+    const input = readFileSync('worker/public/examples/' + name + '.jpg');
+    const bytes = engine.thumbnail(input, { size, quality: 88 });
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), hash);
+  }
+});
+
+test('paired progressive blocks preserve odd edges, crop offsets and WebP pixels', () => {
+  // Bytes from the single-block decoder, across different first-scan tables.
+  for (const [name, options, hash] of [
+    ['railway', { size: 775, quality: 89 }, '9ccf8b1e488a47be6b41204bcc03b3d3ec39d45edef2da63b8ab4a244052570f'],
+    ['glasses', { width: 701, height: 989, position: 'right', quality: 89 }, '9dbdb7d06491f92c2f0022d7d82543b82ca90e9e036b610f9db372265ca9e27b'],
+    ['lookout', { size: 755, format: 'webp' }, 'eebe34d28210b8f7645c8c4842406c6cafcbec8d20b768b036fb4c5b41a1cbc0'],
+  ]) {
+    const bytes = engine.thumbnail(readFileSync('worker/public/examples/' + name + '.jpg'), options);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), hash);
+  }
+});

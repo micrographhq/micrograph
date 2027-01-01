@@ -338,3 +338,135 @@ test('Worker returns PNG thumbnails with the PNG media type', async () => {
   assert.equal(response.headers.get('content-type'), 'image/png');
   assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
 });
+
+test('the schedule warms all public demo variants and repeat runs skip R2', async (t) => {
+  const cache = new Map();
+  globalThis.caches = { default: {
+    match: async key => cache.get(key)?.clone(),
+    put: async (key, response) => cache.set(key, response),
+  } };
+  t.after(() => { delete globalThis.caches; });
+  const reads = [];
+  const env = { IMAGES: { get: async name => { reads.push(name); return new Response(body); } } };
+  const ctx = { waitUntil() {} };
+  await worker.scheduled({}, env, ctx);
+  assert.equal([...cache.keys()].filter(key => !key.includes('?original')).length, 12);
+  await worker.scheduled({}, env, ctx);
+  assert.deepEqual(reads, ['1.jpg', '2.jpg', '3.jpg', '4.jpg']);
+  for (let i = 1; i <= 4; i++) {
+    const url = `https://micrograph.dev/img/${i}.jpg?size=512&quality=80&format=jpeg&demo=1`;
+    const response = await worker.fetch(new Request(url), env, ctx);
+    assert.equal(response.headers.get('x-result-cache'), 'HIT');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+});
+
+test('public samples reuse memory, then local originals across isolates, and omit stale diagnostics', async t => {
+  const cache = new Map();
+  globalThis.caches = { default: {
+    match: async key => cache.get(key)?.clone(),
+    put: async (key, response) => cache.set(key, response),
+  } };
+  t.after(() => { delete globalThis.caches; });
+  let reads = 0;
+  const env = { IMAGES: { get: async () => { reads++; return new Response(body); } } };
+  function isolate() {
+    const handler = createHandler(new WebAssembly.Module(readFileSync('micrograph.wasm')), new WebAssembly.Module(readFileSync('worker/public/cells.wasm')));
+    const ctx = { waitUntil() {}, exports: { Images: { fetch: req => handler.images.fetch(req, env, ctx) } } };
+    return size => handler.fetch(new Request('https://micrograph.dev/img/1.jpg?demo=1&format=jpeg&size=' + size), env, ctx);
+  }
+  const ask = isolate();
+  const first = await ask(81);
+  assert.equal(first.headers.get('x-original-tier'), 'bucket');
+  assert.match(first.headers.get('server-timing'), /limiter;dur=/);
+  assert.equal((await ask(82)).headers.get('x-original-tier'), 'memory');
+  const next = isolate();
+  assert.equal((await next(83)).headers.get('x-original-tier'), 'edge');
+  const repeat = await next(81);
+  assert.equal(repeat.headers.get('x-result-cache'), 'HIT');
+  assert.equal(repeat.headers.get('x-result-tier'), 'edge');
+  assert.equal(repeat.headers.get('x-original-tier'), null);
+  assert.match(repeat.headers.get('server-timing'), /^lookup;dur=\d+$/);
+  assert.deepEqual(await repeat.arrayBuffer(), await first.arrayBuffer());
+  assert.equal(reads, 1);
+  assert.equal((await next('81&v=new')).headers.get('x-original-tier'), null);
+  assert.equal(reads, 2);
+});
+
+test('a sample preview warms only its own original without blocking delivery', async t => {
+  const { sampleCache } = await import('../worker/src/sample-cache.js');
+  const samples = sampleCache([['1']]);
+  const asked = { name: '1.jpg', originalKey: 'https://micrograph.dev/img/1.jpg?original',
+    options: { width: 160, height: 120, format: 'webp' } };
+  const jobs = [];
+  const ctx = { waitUntil: job => jobs.push(job) };
+  const request = new Request('https://micrograph.dev/img/1.jpg');
+  let reads = 0;
+  globalThis.caches = { default: { match: async () => {
+    reads++;
+    return new Response(body, { headers: { 'x-read-at': String(Date.now()) } });
+  } } };
+  t.after(() => { delete globalThis.caches; });
+  samples.prefetch({ ...asked, options: { width: 224, height: 224 } }, request, ctx);
+  assert.equal(jobs.length, 0);
+  samples.prefetch(asked, request, ctx);
+  samples.prefetch(asked, request, ctx);
+  assert.equal(jobs.length, 1);
+  await jobs[0];
+  const value = await samples.original(asked, ctx);
+  assert.equal(value.tier, 'memory');
+  assert.equal(reads, 1);
+  assert.deepEqual(Buffer.from(value.input), body);
+});
+
+test('a stalled local read can finish via shared cache and a failed backup preserves a late hit', async t => {
+  const { sampleCache } = await import('../worker/src/sample-cache.js');
+  const asked = { name: '1.jpg', originalKey: 'https://micrograph.dev/img/1.jpg?original' };
+  const ctx = { waitUntil() {} };
+  let release;
+  globalThis.caches = { default: {
+    match: () => new Promise(resolve => { release = resolve; }), put: async () => {},
+  } };
+  t.after(() => { delete globalThis.caches; });
+  const shared = await sampleCache([['1']]).original(asked, ctx, async () =>
+    ({ input: body, hit: true, readAt: Date.now() }));
+  assert.equal(shared.tier, 'shared');
+  release(null);
+  const late = await sampleCache([['1']]).original(asked, ctx, async () => {
+    release(new Response(body, { headers: { 'x-read-at': String(Date.now()) } }));
+    throw Error('shared unavailable');
+  });
+  assert.equal(late.tier, 'edge');
+  assert.deepEqual(Buffer.from(late.input), body);
+});
+
+test('scheduled shared hits skip visitor prefetch and engine priming', async () => {
+  let calls = 0;
+  const jobs = [];
+  const ctx = {
+    waitUntil: job => jobs.push(job),
+    exports: { Images: { async fetch() {
+      calls++;
+      return new Response('cached', { headers: { 'cf-cache-status': 'HIT' } });
+    } } },
+  };
+  await worker.scheduled({}, { IMAGES: {} }, ctx);
+  await Promise.all(jobs);
+  assert.equal(calls, 12);
+  assert.equal(jobs.length, 0);
+});
+
+test('expired local originals are replaced from the shared cache', async t => {
+  const { sampleCache } = await import('../worker/src/sample-cache.js');
+  const samples = sampleCache([['1']]);
+  const asked = { name: '1.jpg', originalKey: 'https://micrograph.dev/img/1.jpg?original' };
+  globalThis.caches = { default: {
+    match: async () => new Response('expired', { headers: { 'x-read-at': String(Date.now() - 86400001) } }),
+    put: async () => {},
+  } };
+  t.after(() => { delete globalThis.caches; });
+  const ctx = { waitUntil() {} };
+  const fresh = await samples.original(asked, ctx, async () => ({ input: body, hit: true, readAt: Date.now() }));
+  assert.equal(fresh.tier, 'shared');
+  assert.equal((await samples.original(asked, ctx)).tier, 'memory');
+});

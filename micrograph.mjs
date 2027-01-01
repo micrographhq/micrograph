@@ -100,6 +100,11 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
     return n;
   }
 
+  // One scratch region per opt-in Worker engine. Only immutable demo inputs
+  // use it. Changing the source invalidates all plane signatures.
+  const savedBytes = 4 * 1024 * 1024;
+  let saved = 0, savedSource;
+
   function allocate(length) {
     const p = e.blood_alloc(length, 16) >>> 0;
     if (!p) throw new Error('out of memory');
@@ -243,6 +248,19 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
       return make(input, [plan(input, options)])[0];
     },
     [INTERNAL]: {
+      sample(input, options) {
+        const one = plan(input, options);
+        if (budgeted || input[0] !== 255 || input[1] !== 216 || one[3] < 0) {
+          return { result: make(input, [one])[0] };
+        }
+        if (!saved) saved = allocate(savedBytes);
+        if (savedSource !== input) {
+          new Uint8Array(e.memory.buffer, saved, 8).fill(0);
+          savedSource = input;
+        }
+        const [result] = make(input, [one], undefined, saved);
+        return { result, decoded: new Uint8Array(e.memory.buffer, saved, 8)[7] === 1 };
+      },
       moderationFrame(input) {
         const frame = make(input, [[448, 448, 0, 0.5, 0.5, 80, 100, PIXELS, ...WHOLE]])[0];
         // Two u16 dimensions, RGB triples and a flag. Reject an older Wasm without the flag.
@@ -326,9 +344,10 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
   }
 
   /** The files for `plans`, from one decode. Of several, only the first ones if the rest do not fit. */
-  function make(input, plans, timing) {
+  function make(input, plans, timing, scratch) {
     if (budgeted) findPoints(plans.filter(([, , , , , , , format]) => format !== POINT), points => make(input, points, timing));
     const file = copyIn(input);
+    file.saved = scratch;
     try {
       return makeAt(file, plans, timing);
     } finally {
@@ -361,6 +380,7 @@ export async function load(source, { maxRasterPixels = Infinity, maxEstimatedByt
       const start = timing && performance.now();
       new Uint32Array(e.memory.buffer, lengths, plans.length).fill(0);
       const status = data ? makePiecewise(file, t, lengths, plans.length, o, cap)
+        : file.saved ? e.thumb_saved(p, length, t, NUMBERS, lengths, 1, o, cap, file.saved, savedBytes)
         : e.thumb_make(p, length, t, plans.length * NUMBERS, lengths, plans.length, o, cap);
       if (timing) timing.bloodMs = (timing.bloodMs ?? 0) + (performance.now() - start);
       if (status === POINT_FIRST) return;

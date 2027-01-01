@@ -541,3 +541,27 @@ test('browser, edge and original lifetimes are independent', async () => {
     assert.throws(() => deploy({ [key]: -1 }), RangeError);
   }
 });
+
+test('preview priming shares one engine, leaves outputs intact and skips an active engine', async () => {
+  const input = files['cover.jpg'];
+  const options = { size: 500, quality: 85, format: 'jpeg' };
+  const expected = engine.thumbnail(input, options);
+  const calls = [];
+  const resize = createResizer(async () => ({
+    thumbnail(bytes, plan) {
+      calls.push(plan.size);
+      return engine.thumbnail(bytes, plan);
+    },
+    get memoryBytes() { return engine.memoryBytes; },
+  }), wasm);
+  await Promise.all([resize.prime(input), resize.prime(input)]);
+  const actual = await resize(input, options);
+  assert.equal(actual.reused, true);
+  assert.deepEqual(actual.result, expected);
+  await resize.prime(input);
+  assert.deepEqual(calls, [160, 500]);
+  const other = createResizer(load, wasm);
+  const foreground = other(input, options);
+  await other.prime(new Uint8Array());
+  assert.equal((await foreground).reused, false);
+});
