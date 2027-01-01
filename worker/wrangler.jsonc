@@ -7,9 +7,10 @@
   "alias": { "@micrograph/core/internal/address": "../responsive/address.mjs" },
   "build": { "command": "node prepare.mjs", "watch_dir": ["src", "../site/src"] },
   "compatibility_date": "2026-12-01",
+  "triggers": { "crons": ["*/5 * * * *"] },
   "limits": { "cpu_ms": 2000 },
   // Cloudflare keeps the results of the Images export and shares them between its locations, across deploys. The
-  // default export stays uncached: the page and the demo's resizes are new each time, so a lookup would only slow them.
+  // default export stays uncached: the page and uploaded images are new each time, so a lookup would only slow them.
   "cache": { "enabled": false, "cross_version_cache": true },
   "exports": { "Images": { "type": "worker", "cache": { "enabled": true } } },
   // Record every request in the Cloudflare dashboard. Lower a head_sampling_rate to keep only a share of them.

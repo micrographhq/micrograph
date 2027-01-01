@@ -18,12 +18,24 @@ export const stored = [
   ['4', 'Tunnel of purple neon triangles', '0.5,0.5'],
 ];
 
+export function samplePaths(name, position) {
+  const base = `/img/${name}.jpg?`;
+  return [
+    base + `width=224&height=224&position=${position}&format=jpeg`,
+    base + 'width=160&height=120&format=webp',
+    base + 'size=512&quality=80&format=jpeg',
+  ];
+}
+
 const button = (name, title, bubble, preview) => `<button type="button" aria-pressed="false" data-name="${name}.jpg" data-preview="${preview}" title="${title}"><img src="${bubble}" loading="lazy" width="160" height="160" alt="${title}"></button>`;
 const buttons = `<div class="near">
 ${examples.map(([name, title]) => button(name, title, `/examples/bubbles/${name}.jpg`, `/examples/${name}.webp`)).join('\n')}
 </div>
 <div class="far">
-${stored.map(([name, title, position]) => button(name, title, `/img/${name}.jpg?width=224&amp;height=224&amp;position=${position}&amp;format=jpeg`, `/img/${name}.jpg?width=160&amp;height=120&amp;format=webp`)).join('\n')}
+${stored.map(([name, title, position]) => {
+  const [bubble, preview] = samplePaths(name, position);
+  return button(name, title, bubble.replaceAll('&', '&amp;'), preview.replaceAll('&', '&amp;'));
+}).join('\n')}
 </div>`;
 
 const css = `#top{position:relative;isolation:isolate;overflow:hidden;min-height:100svh;display:grid;place-items:center;padding:154px 7vw 96px;user-select:none}

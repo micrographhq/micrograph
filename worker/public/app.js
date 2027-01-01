@@ -174,14 +174,28 @@ function onCloud(file, options, cached) {
         const sending = uploaded != null && uploaded <= headers ? uploaded - start : 0;
         if (sending) timing.Upload = sending;
         // The Worker can time its own loading, but not the resize, so that stays with the trip there and back.
-        const image = Number(request.getResponseHeader('server-timing')?.match(/image;dur=(\d+)/)?.[1]) || 0;
+        const server = request.getResponseHeader('server-timing') || '';
+        const image = Number(server.match(/image;dur=(\d+)/)?.[1]) || 0;
+        const limiter = Number(server.match(/limiter;dur=(\d+)/)?.[1]) || 0;
+        const lookup = Number(server.match(/lookup;dur=(\d+)/)?.[1]) || 0;
+        if (lookup) timing['Result lookup'] = lookup;
+        if (limiter) timing['Rate limit'] = limiter;
         const hit = request.getResponseHeader('x-result-cache') === 'HIT';
-        if (named && !hit && request.getResponseHeader('server-timing')) timing['Load image'] = image;
-        timing[hit ? 'Request and network' : sending || named ? 'Resize and network' : 'Upload and resize'] = Math.max(0, headers - start - sending - image);
+        if (named && !hit && server) {
+          const find = server.match(/originalLookup;dur=(\d+)/);
+          const body = server.match(/originalBody;dur=(\d+)/);
+          if (find && body) {
+            timing['Original lookup'] = Number(find[1]);
+            timing['Read original'] = Number(body[1]);
+            const extra = image - Number(find[1]) - Number(body[1]);
+            if (extra > 0) timing['Other load time'] = extra;
+          } else timing['Load image'] = image;
+        }
+        timing[hit ? 'Request and network' : sending || named ? 'Resize and network' : 'Upload and resize'] = Math.max(0, headers - start - sending - image - limiter - lookup);
         timing.Download = end - headers;
       }
       const metrics = {};
-      for (const [label, header] of [['Edge', 'x-edge'], ['Original cache', 'x-original-cache'], ['Result cache', 'x-result-cache'], ['Engine', 'x-engine']]) {
+      for (const [label, header] of [['Edge', 'x-edge'], ['Original cache', 'x-original-cache'], ['Result cache', 'x-result-cache'], ['Original source', 'x-original-tier'], ['Decode cache', 'x-decode-cache'], ['Result source', 'x-result-tier'], ['Engine', 'x-engine']]) {
         const value = request.getResponseHeader(header);
         if (value) metrics[label] = value;
       }
@@ -227,7 +241,7 @@ async function run() {
   }
   const from = source;
   const options = { size: $('edge').valueAsNumber, quality: $('quality').valueAsNumber, format: $('f').elements.format.value };
-  const here = local(), cached = cdn();
+  const here = local(), cached = !here && stored.has(from);
   if (here) warm(); // while a sample downloads
   busy(true);
   say('Resizing');
@@ -288,7 +302,7 @@ function refresh() {
 
 function describe() {
   $('chosen').textContent = ($('edge').value || '?') + ' px ' + $('f').elements.format.selectedOptions[0].text + ', ' + (local() ? 'in browser' : cdn() ? 'via CDN' : 'on Cloudflare');
-  $('where').textContent = cdn() ? 'Cached delivery · public samples only' : local() ? 'Your image stays on this device' : 'Sends your image, up to 25 MB';
+  $('where').textContent = cdn() ? 'Cached delivery · public samples only' : local() ? 'Your image stays on this device' : 'Cached samples · uploads up to 25 MB';
   if ($('key')) $('auth').hidden = $('key').disabled = local() || cdn();
 }
 describe();
