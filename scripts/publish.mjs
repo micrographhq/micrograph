@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 // In this order, because later packages need the earlier ones.
 const packages = {
   core: '.', vite: 'packages/vite', react: 'packages/react', vue: 'packages/vue', cloudflare: 'packages/cloudflare',
-  'server-node': 'packages/server-node',
+  'server-node': 'packages/server-node', moderation: 'packages/moderation',
 };
 const root = fileURLToPath(new URL('..', import.meta.url));
 const args = process.argv.slice(2).filter(arg => arg !== '--');
@@ -31,7 +31,7 @@ for (const [name, dir] of Object.entries(packages)) {
   const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'));
   const id = `${pkg.name}@${pkg.version}`;
   if (isPublished(id)) console.log(`${id} is already on npm`);
-  else waiting.push({ name, id, cwd });
+  else waiting.push({ name, id, cwd, tag: pkg.version.match(/-([a-z]+)/)?.[1] });
 }
 if (!waiting.length) process.exit();
 
@@ -43,7 +43,8 @@ if (npm(['run', 'verify'], { stdio: 'inherit' }).status !== 0) {
 }
 for (const one of waiting) {
   one.file = pack(one);
-  const { status, stderr } = npm(['publish', one.file, '--access', 'public', '--dry-run'], { cwd: out });
+  const publishArgs = ['publish', one.file, '--access', 'public', ...(one.tag ? ['--tag', one.tag] : [])];
+  const { status, stderr } = npm([...publishArgs, '--dry-run'], { cwd: out });
   if (status !== 0) stop(`${stderr}\nnpm would refuse ${one.id}, so nothing was published.`);
 }
 if (dryRun) {
@@ -52,9 +53,9 @@ if (dryRun) {
 }
 
 console.log('\nEverything is ready. npm may ask you to approve each package in the browser, and stops waiting after about five minutes.');
-for (const [index, { id, file }] of waiting.entries()) {
+for (const [index, { id, file, tag }] of waiting.entries()) {
   console.log(`\nPublishing ${id}, ${index + 1} of ${waiting.length}`);
-  if (npm(['publish', file, '--access', 'public'], { cwd: out, stdio: 'inherit' }).status === 0) continue;
+  if (npm(['publish', file, '--access', 'public', ...(tag ? ['--tag', tag] : [])], { cwd: out, stdio: 'inherit' }).status === 0) continue;
   const left = waiting.slice(index);
   console.error(`\n${id} was not published, see npm's message above. ${index} of ${waiting.length} packages were published.`);
   console.error(`To publish the rest, run pnpm release ${left.map(one => one.name).join(' ')}`);

@@ -1,14 +1,14 @@
 ---
 title: Node.js image server
-nav: Node server
+nav: Image Server
 description: An image server for Node that resizes images from a folder, S3 or R2 when a page asks for them, with signed URLs and a disk cache.
 group: Integrations
-order: 11.2
+order: 10.5
 ---
 
 It does what the [Cloudflare Worker](/docs/cloudflare/) does, with the same addresses, on a server of your own. It needs Node 24 or later, on Linux, macOS or Windows. On most Linux servers it runs the native engine, which is [faster and takes less memory](#speed-and-memory).
 
-## Try it
+## Quick start
 
 Run this next to a folder named `images`:
 
@@ -24,9 +24,9 @@ Then ask for any image in it, at any size:
 
 `--public` lets anyone ask for any size. Leave it out on a real site, and [use signed URLs](#signed-urls).
 
-Addresses take the same [options as the Worker](/docs/cloudflare/#address-options). The [React](/docs/react/) and [Vue](/docs/vue/) components write them for you.
+Addresses take the same [options as the Worker](/docs/cloudflare/#url-parameters). The [React](/docs/react/) and [Vue](/docs/vue/) components write them for you.
 
-## Images in a bucket
+## S3 and R2 storage
 
 For Amazon S3:
 
@@ -46,7 +46,7 @@ npx micrograph-server --s3-bucket my-images --s3-region auto \
   --s3-endpoint https://ACCOUNT_ID.r2.cloudflarestorage.com --cache cache
 ```
 
-Other stores that work like S3 do too. Some, such as MinIO, also need `--s3-path-style`. The [Cloudflare Worker](/docs/cloudflare/#amazon-s3-and-other-s3-compatible-buckets) supports the same S3 settings.
+Other stores that work like S3 do too. Some, such as MinIO, also need `--s3-path-style`. The [Cloudflare Worker](/docs/cloudflare/#setup-with-s3) supports the same S3 settings.
 
 ## Signed URLs
 
@@ -85,7 +85,7 @@ Signing stops people from asking for other sizes or images. It doesn't make an i
 
 With a new key, the server refuses the old addresses. Browsers and CDNs can still show the copies they have until those expire, so clear your CDN's cache too.
 
-## In an app you already have
+## Using in an existing app
 
 ```js
 import { createServer } from 'node:http';
@@ -162,7 +162,7 @@ The native engine needs glibc 2.34 or later, as in Debian 12, Ubuntu 22.04 and A
 | s3.pathStyle | `--s3-path-style` | Puts the bucket's name in the path |
 | s3.credentials | | `{ accessKeyId, secretAccessKey }`. Default the AWS settings of the machine |
 | signingKey | `SIGNING_KEY` | At least 32 bytes. Only addresses signed with it work |
-| private | API only | Require [expiring private links](#expiring-private-links) |
+| private | API only | Require [expiring private links](#private-images-and-expiring-urls) |
 | maxUrlLifetime | API only | Longest accepted signed lifetime, for example `48h` |
 | public | `--public` | Lets unsigned addresses work, in place of `signingKey` |
 | cache | `--cache` | A folder for results. Off by default |
@@ -176,7 +176,7 @@ The native engine needs glibc 2.34 or later, as in Debian 12, Ubuntu 22.04 and A
 
 The command also takes `--host`, `--port`, `--tls-cert` and `--tls-key`. It listens on `PORT`, or 8080.
 
-## When an image doesn't load
+## Troubleshooting
 
 | Status | Cause |
 | --- | --- |
@@ -188,7 +188,7 @@ The command also takes `--host`, `--port`, `--tls-cert` and `--tls-key`. It list
 | 502 | The storage refused or didn't answer. The server's log says why |
 | 503 | The server was busy for 10 seconds. Give it more CPUs, or put a CDN in front |
 
-## Expiring private links
+## Private images and expiring URLs
 
 ```js
 import { createImageServer } from '@micrograph/server-node';

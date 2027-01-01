@@ -2,11 +2,11 @@
 title: Responsive images
 nav: Responsive
 description: Works out the HTML attributes of a responsive image, for any framework or plain HTML. The React and Vue components are built on it.
-group: Integrations
-order: 12
+group: Start
+order: 5
 ---
 
-## Use it
+## Basic usage
 
 ```sh
 npm install @micrograph/core
@@ -38,7 +38,7 @@ const { sources, img } = images.getImageProps({ src: 'posts/cover.jpg', alt: 'Mo
 
 Write each entry of `sources` as a `<source>`, then `img` as the `<img>`. The names are HTML attributes, except `style`, which is an object of CSS properties such as `backgroundColor`.
 
-## A plain img
+## Single-format img
 
 Ask for one format, and `sources` is empty:
 
@@ -97,7 +97,7 @@ import { decodeBlurhash } from '@micrograph/core/blurhash';
 const images = createMicrograph({ decodeBlurhash });
 ```
 
-## Another image service
+## Custom image providers
 
 A provider turns one size of an image into an address. It gets `src`, `width`, `height`, `fit`, `position`, `quality`, `format` and `version`, and some can be undefined. Return `null` to use an image as it is.
 

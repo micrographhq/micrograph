@@ -34,6 +34,7 @@ export const GET: APIRoute = async () => {
 - \`@micrograph/vue\`: Zero-Wasm ~2 KB responsive \`<Image>\` component for Vue 3 (SSR compatible).
 - \`@micrograph/cloudflare\`: On-demand R2 and S3-compatible image resizer Worker with edge caching, \`format=auto\`, width clamping, rate limiting, and signed URLs.
 - \`@micrograph/server-node\`: Image server for Node 24+ (\`npx @micrograph/server-node --root images --public\`, or \`createImageServer()\` in an app). Resizes from a folder, S3 or R2 by the same addresses as the Worker, with signed URLs and a disk cache. Native engine on Linux x64 and ARM64 with glibc, WebAssembly elsewhere.
+- \`@micrograph/moderation\` (Alpha): Local detection of nudity and sexual content in images using WebAssembly and a 2 MB model. Works well as a first pass, but needs more testing; the API, model and scores can change in any version, and explicit content recall is unknown.
 
 ${sections}
 `;

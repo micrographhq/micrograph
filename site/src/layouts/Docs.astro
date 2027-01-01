@@ -348,6 +348,16 @@ const jsonLd = [
   }
   .content ul { margin: 14px 0 0; padding: 0 0 0 20px; color: var(--soft); font-size: 16px; line-height: 1.6; }
   .content li { margin: 8px 0; }
+  .content blockquote {
+    margin: 20px 0 0;
+    padding: 14px 18px;
+    border-left: 3px solid var(--accent);
+    background: var(--slab);
+    color: var(--soft);
+  }
+  .content blockquote p { margin: 0; }
+  .content blockquote p + p { margin-top: 10px; }
+  .content blockquote strong { color: var(--ink); }
   .content :not(pre) > code {
     padding: 1px 5px;
     background: var(--field);

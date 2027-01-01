@@ -144,11 +144,11 @@ summary:hover,[open]>summary{color:var(--ink)}
   #settings{grid-template-columns:repeat(3,62px);gap:0 14px;margin-bottom:44px}
   #panel:has(#status.used) #settings{margin-bottom:18px}
   #steps{width:min(100%,220px);margin-bottom:24px}
-  /* Three samples are enough here: the ones in the middle of the arc. */
-  #examples .near button:is(:nth-of-type(1),:nth-of-type(5)),#examples .far button:nth-of-type(4){display:none}
-  #examples .far button:nth-of-type(1){--place:-1}
-  #examples .far button:nth-of-type(2){--place:0}
-  #examples .far button:nth-of-type(3){--place:1}
+  /* Three samples are enough here, starting with the fastest. */
+  #examples .near button:is(:nth-of-type(4),:nth-of-type(5)),#examples .far button:nth-of-type(4){display:none}
+  #examples .near button:nth-of-type(1),#examples .far button:nth-of-type(1){--place:-1}
+  #examples .near button:nth-of-type(2),#examples .far button:nth-of-type(2){--place:0}
+  #examples .near button:nth-of-type(3),#examples .far button:nth-of-type(3){--place:1}
 }
 `;
 

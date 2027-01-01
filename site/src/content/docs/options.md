@@ -6,7 +6,7 @@ group: Start
 order: 2
 ---
 
-## Choose a size
+## Resizing
 
 The examples use `thumbnail` from `@micrograph/core/node`. `engine.thumbnail` and `pool.thumbnail` take the same options.
 
@@ -20,8 +20,8 @@ await thumbnail(image, { width: 400 });
 // Fills the box, cropped from the centre
 await thumbnail(image, { width: 400, height: 400 });
 
-// Keeps the top instead
-await thumbnail(image, { width: 400, height: 400, position: 'top' });
+// Keeps the top right instead
+await thumbnail(image, { width: 400, height: 400, position: 'top-right' });
 
 // The whole image, inside the box
 await thumbnail(image, { width: 400, height: 400, fit: 'inside' });
@@ -32,14 +32,14 @@ await thumbnail(image, { width: 400, height: 400, dpr: 2 });
 
 One tall image, with the same `width` and `height`:
 
-| `fit: 'cover'` | `position: 'top'` | `fit: 'inside'` |
+| `fit: 'cover'` | `position: 'top-right'` | `fit: 'inside'` |
 | --- | --- | --- |
-| ![Cropped to a square from the centre](/examples/crops/redlight-cover.webp) | ![Cropped to a square from the top](/examples/crops/redlight-top.webp) | ![The whole image, narrower than the square](/examples/crops/redlight-inside.webp) |
+| ![Cropped to a square from the centre](/examples/crops/redlight-cover.webp) | ![Cropped to a square from the top right](/examples/crops/redlight-top-right.webp) | ![The whole image, narrower than the square](/examples/crops/redlight-inside.webp) |
 
 - Images are not enlarged unless you pass `enlarge: true`. A 300 x 200 image cropped to 400 x 400 gives 200 x 200.
 - Images are turned upright first, so width and height are as you see them.
 
-## Choose a format
+## Output formats
 
 ```js
 await thumbnail(image, { size: 800, format: 'webp', quality: 75 });
@@ -69,13 +69,21 @@ await thumbnail(image, { width: 96, height: 96, format: 'png' });
 
 Numeric options must be whole numbers, except `dpr`, `crop` and `[x, y]` in `position`. Options that don't go together, such as `size` with `width`, throw a `RangeError` that says what to change.
 
-## Speed or detail
+## JPEG decode margin
 
 A JPEG can be read at a half, a quarter or an eighth of its size, which is much quicker than reading all of it. Micrograph uses the smallest of those that is still at least as large as your result.
 
-`margin` asks for more than that. With `margin: 200`, it reads at least twice the pixels you need across and down. Try it if fine texture, such as hair or fabric, looks soft. [How it works](/docs/how-it-works/) has the details, and [Compare](/compare/) the timings.
+`margin` controls how much extra detail Micrograph reads from a JPEG before shrinking it (from `100` to `200`, default `100`). Setting `margin: 200` reads at least twice the output width and height, which takes a little longer but helps keep fine textures like hair or fabric sharp.
 
-## What it reads
+A `4000 × 2667` JPEG resized to `500 × 333` (3× zoom of the centre tracks):
+
+| `margin: 100` (1/8 decode · 48 KB) | `margin: 200` (1/4 decode · 50 KB) |
+| --- | --- |
+| ![Railway tracks resized with margin 100](/examples/crops/railway-margin-100.webp) | ![Railway tracks resized with margin 200](/examples/crops/railway-margin-200.webp) |
+
+See [How it works](/docs/how-it-works/) for details and [Compare](/compare/) for timings.
+
+## Supported input formats
 
 | Input | Details |
 | --- | --- |

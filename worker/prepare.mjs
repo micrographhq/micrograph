@@ -3,8 +3,38 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { load } from '../micrograph.mjs';
+import { decodeBlurhash } from '../responsive/blurhash.mjs';
 import { examples } from './src/page.js';
+
+function blurhashToPng(hash) {
+  const bmp = Buffer.from(decodeBlurhash(hash).split(',')[1], 'base64');
+  const side = 16;
+  const raw = Buffer.alloc(side * (1 + side * 3));
+  for (let y = 0; y < side; y++) {
+    const srcRow = 54 + (side - 1 - y) * side * 3;
+    for (let x = 0; x < side; x++) {
+      const dst = y * (1 + side * 3) + 1 + x * 3;
+      raw[dst] = bmp[srcRow + x * 3 + 2];
+      raw[dst + 1] = bmp[srcRow + x * 3 + 1];
+      raw[dst + 2] = bmp[srcRow + x * 3];
+    }
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) { c ^= b; for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const head = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(head));
+    return Buffer.concat([len, head, crc]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(side, 0); ihdr.writeUInt32BE(side, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 // Wrangler can fire multiple custom builds at once on rapid saves; serialize them so
 // concurrent Astro builds never race on site/node_modules/.astro or site/dist.
@@ -63,9 +93,26 @@ try {
   }
   // What `fit` and `position` do, for the sizes docs.
   const portrait = await readFile(new URL('./public/examples/redlight.jpg', import.meta.url));
-  for (const [name, options] of [['cover', {}], ['top', { position: 'top' }], ['inside', { fit: 'inside' }]]) {
+  for (const [name, options] of [['cover', {}], ['top-right', { position: 'top-right' }], ['inside', { fit: 'inside' }]]) {
     const square = engine.thumbnail(portrait, { width: 240, height: 240, dpr: 2, format: 'webp', ...options });
     await writeFile(new URL(`redlight-${name}.webp`, crops), square);
+    if (name === 'cover') {
+      const blurPng = blurhashToPng(engine.blurhash(square));
+      await writeFile(new URL('redlight-blurhash.webp', crops), engine.thumbnail(blurPng, { width: 480, height: 480, enlarge: true, format: 'webp' }));
+    }
+  }
+  await writeFile(new URL('redlight-region.webp', crops), engine.thumbnail(portrait, {
+    crop: { left: 0.3, top: 0.15, width: 0.4, height: 0.3 }, width: 160, height: 160, dpr: 2, format: 'webp',
+  }));
+  // Margin comparison for the sizes & formats docs: 4000 x 2667 resized to 500 x 333, zoomed 3x on the tracks.
+  const railway = await readFile(new URL('./public/examples/railway.jpg', import.meta.url));
+  for (const margin of [100, 200]) {
+    const full = engine.thumbnail(railway, { size: 500, format: 'png', margin });
+    const zoom = engine.thumbnail(full, {
+      crop: { left: 0.34, top: 0.46, width: 0.32, height: 0.48 },
+      width: 480, height: 480, enlarge: true, format: 'webp', quality: 92,
+    });
+    await writeFile(new URL(`railway-margin-${margin}.webp`, crops), zoom);
   }
   // Close-ups for the round buttons.
   const bubbles = new URL('./public/examples/bubbles/', import.meta.url);

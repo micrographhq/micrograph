@@ -1,7 +1,6 @@
 {
   "name": "@micrograph/moderation",
   "version": "0.1.0-alpha.0",
-  "private": true,
   "description": "Alpha: a check for explicit images, small enough for a browser",
   "keywords": ["image", "moderation", "nsfw", "wasm", "micrograph"],
   "license": "MIT AND Apache-2.0",
@@ -10,6 +9,8 @@
     "url": "git+https://github.com/micrographhq/micrograph.git",
     "directory": "packages/moderation"
   },
+  "homepage": "https://micrograph.dev/docs/moderation/",
+  "publishConfig": { "access": "public" },
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -20,7 +21,7 @@
     "./moderation.wasm": "./moderation.wasm",
     "./model.bin": "./model.bin"
   },
-  "files": ["index.mjs", "index.d.mts", "moderation.wasm", "model.bin", "LICENSE-APACHE", "LICENSE-blood", "THIRD-PARTY-NOTICES.md"],
+  "files": ["index.mjs", "index.d.mts", "moderation.wasm", "model.bin", "LICENSE", "LICENSE-APACHE", "LICENSE-blood", "THIRD-PARTY-NOTICES.md"],
   "scripts": {
     "build": "sh build.sh"
   },

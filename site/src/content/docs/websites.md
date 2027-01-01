@@ -6,7 +6,7 @@ group: Integrations
 order: 7
 ---
 
-## Where do your images live?
+## Choosing an integration
 
 - **In your project, next to the code**: [`@micrograph/vite`](/docs/vite/) resizes them when you build.
 - **Uploaded later, or from a content system**: [`@micrograph/cloudflare`](/docs/cloudflare/) resizes them from R2 or S3-compatible buckets when a page asks. On your own server, [`@micrograph/server-node`](/docs/server-node/) does the same from a folder, S3 or R2.
@@ -26,7 +26,7 @@ import hero from './hero.jpg?micrograph'; // @micrograph/vite resizes this at bu
 
 The component offers each image in several widths and formats, and the browser downloads the one that suits its screen. Bucket paths request `/img` on the same site by default, or your Worker's or server's address via `createImage({ endpoint })`. No WebAssembly is sent to the browser.
 
-## Size images well
+## Choosing image widths
 
 - **A fixed size**, such as an avatar: give `width` and `height`. The image is offered at one and two times that size.
 - **As wide as the window**: give neither.
@@ -42,7 +42,7 @@ An imported image knows its size, so the page doesn't jump as it loads. For an i
 
 Give the main image at the top of a page `priority`. The others load as the visitor scrolls to them.
 
-## Store details with uploaded images
+## Storing image metadata
 
 When you save an image to the bucket, keep three things in your database:
 

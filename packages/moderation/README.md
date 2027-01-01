@@ -1,6 +1,6 @@
 # @micrograph/moderation
 
-**Alpha.** Local detection of nudity and sexual content in images. The API, the model and its scores can change in any version.
+**Alpha.** Local detection of nudity and sexual content in images. It works well as a first pass, but needs more testing. The API, the model and its scores can change in any version.
 
 | Metric | Initial PR | Optimized |
 | :--- | ---: | ---: |
@@ -13,19 +13,26 @@ The optimized build passes raw pixels directly to the model and reuses inference
 > [!WARNING]
 > **Explicit content recall is unknown.** Keep existing review in place until you measure missed images on labelled data.
 
-## Try it locally
+## Install and use
 
-This private package requires matching core and moderation builds plus Web Crypto. Run from the repository root in Node 24.
+This **Alpha** package requires a matching `@micrograph/core` build and Web Crypto (Node 24+ or a modern browser).
+
+```sh
+npm install @micrograph/core @micrograph/moderation@alpha
+```
 
 ```js
 import { readFile } from 'node:fs/promises';
-import { load } from './index.mjs';
-import { loadModerator } from './packages/moderation/index.mjs';
+import { createRequire } from 'node:module';
+import { load } from '@micrograph/core';
+import { loadModerator } from '@micrograph/moderation';
+
+const require = createRequire(import.meta.url);
 
 const moderator = await loadModerator({
-  engine: await load(await readFile('./micrograph.wasm')),
-  wasm: await readFile('./packages/moderation/moderation.wasm'),
-  model: await readFile('./packages/moderation/model.bin'),
+  engine: await load(await readFile(require.resolve('@micrograph/core/micrograph.wasm'))),
+  wasm: await readFile(require.resolve('@micrograph/moderation/moderation.wasm')),
+  model: await readFile(require.resolve('@micrograph/moderation/model.bin')),
 });
 
 console.log(moderator.check(await readFile('upload.jpg')));

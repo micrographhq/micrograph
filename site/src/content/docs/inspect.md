@@ -6,7 +6,7 @@ group: Internals
 order: 14
 ---
 
-## Read an image's details
+## Inspecting image headers
 
 `inspect` reads only the headers of the file, so it is quick:
 

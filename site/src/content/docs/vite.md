@@ -6,7 +6,7 @@ group: Integrations
 order: 8
 ---
 
-## Set it up
+## Setup
 
 ```sh
 npm install -D @micrograph/vite
@@ -21,7 +21,7 @@ export default {
 };
 ```
 
-## Import an image
+## Importing images
 
 Add `?micrograph` to the import of a JPEG, WebP, PNG or GIF, and pass the result to a component as `src`:
 
@@ -81,7 +81,7 @@ import logo from './logo.png?formats=webp,png&micrograph'; // JPEG would make tr
 | position | In an import only, with `aspect`. The part a crop keeps: `smart`, `center`, an edge, a corner, or `0.5,0.2` |
 | cacheDir | In the config only. Where finished images are kept |
 
-### Which placeholder to use
+### Placeholders
 
 - **`blurhash`** is made from the smallest copy. It can change a little when you change `widths`, `quality` or `formats`.
 - **`source-blurhash`** is made from your original image, so it stays the same whatever copies you make. With `aspect` it is made from the crop, so that the two line up.
@@ -95,6 +95,6 @@ Add this line to a file such as `src/vite-env.d.ts`. The types need `micrograph`
 /// <reference types="@micrograph/vite/client" />
 ```
 
-## Faster builds
+## Build performance
 
 Finished images are kept in `node_modules/.vite/micrograph`, so the next build makes only what changed. Keep that folder between builds on your build server too. It is safe to delete.

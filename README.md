@@ -49,7 +49,7 @@ const small = engine.thumbnail(new Uint8Array(await file.arrayBuffer()), { size:
 | Task | Documentation |
 | :--- | :--- |
 | Resize and crop | [Options](https://micrograph.dev/docs/options/) · [Smart cropping](https://micrograph.dev/docs/cropping/) · [BlurHash](https://micrograph.dev/docs/blurhash/) |
-| Process uploads | [Uploads](https://micrograph.dev/docs/uploads/) · [Inspect images](https://micrograph.dev/docs/inspect/) · [Batches](https://micrograph.dev/docs/batches/) |
+| Batching & pools | [Batching & pools](https://micrograph.dev/docs/batches/) · [Inspect images](https://micrograph.dev/docs/inspect/) |
 | Serve images | [Cloudflare](https://micrograph.dev/docs/cloudflare/) · [Node server](https://micrograph.dev/docs/server-node/) · [Responsive images](https://micrograph.dev/docs/responsive/) |
 | Build a site | [Vite](https://micrograph.dev/docs/vite/) · [React](https://micrograph.dev/docs/react/) · [Vue](https://micrograph.dev/docs/vue/) |
 | Explore other formats | [HEIC and RAW](https://micrograph.dev/docs/heic-raw/) |
