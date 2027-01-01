@@ -48,3 +48,18 @@ Keep the browser path. Do not ship the full-frame bridge. Prototype bounded tile
 ## Production checks
 
 Before declaring readiness, validate private delivery against live R2 with simultaneous revocation and cache fills, measure concurrent workloads, repeat malformed-image tests, review dependencies and licences, and document API compatibility. Keep new format and integration work outside this scope.
+
+## WebP regression check
+
+Save the current engine before rebuilding, then run both modules in one process on an idle machine.
+
+```sh
+mkdir -p out
+git show origin/main:micrograph.wasm > out/before.wasm
+npm run build
+node bench/webp-speed.mjs out/before.wasm micrograph.wasm 7
+```
+
+The inputs come from the bundled photos. Sharp prepares them outside the timed section. Each row uses fresh engine instances, warms both, alternates their order and reports median elapsed and process CPU milliseconds. Memory is the final size of each Wasm linear memory in MiB, including the input and allocator overhead. It does not measure total Node RSS.
+
+The check requires identical output bytes and a candidate below 210,000 Brotli bytes. Repeat warnings above 5% on an idle machine before treating them as regressions. The JPEG control helps identify machine noise. For stage timings, run `npm run stages -- lossy.webp` with the pinned compiler. That profiling build retains symbols and may have different inlining from the shipped binary.
