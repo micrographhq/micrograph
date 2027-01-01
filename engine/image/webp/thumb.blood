@@ -173,7 +173,7 @@ priv fn vp8_feed(data: [u8], frame: WebpFrame, alpha: [u8], mut sets: Vec<FeedSe
     dec.y = Vec.filled(ys * 24, 0u8)
     dec.cb = Vec.filled(cs * 16 + 8, 0u8)
     dec.cr = Vec.filled(cs * 16 + 8, 0u8)
-    dec.per_mb_filter = Vec.filled(dec.mbw.to_u64(), Vp8FilterParam { level: 0, ilevel: 0, hlevel: 0, inner: false })
+    dec.per_mb_filter = Vec.filled(if filtered { dec.mbw.to_u64() } else { 0 }, Vp8FilterParam { level: 0, ilevel: 0, hlevel: 0, inner: false })
     let top_y: Vec<u8> = Vec.filled(ys, 0u8)
     let top_cb: Vec<u8> = Vec.filled(cs, 0u8)
     let top_cr: Vec<u8> = Vec.filled(cs, 0u8)
@@ -190,8 +190,10 @@ priv fn vp8_feed(data: [u8], frame: WebpFrame, alpha: [u8], mut sets: Vec<FeedSe
             vp8_prepare_ybr_top(mbx, has_top, top_y.view_of(), top_cb.view_of(), top_cr.view_of(), mut dec)
             let skip = vp8_reconstruct_mb_body(token_data, mut tok, fp_data, mut fp_fast, mbx, mby, mut dec)?
             vp8_store_macroblock_at(8 * ys + mbx.to_u64() * 16, 8 * cs + mbx.to_u64() * 8, mut dec)
-            let index = dec.segment * 2 + if dec.use_pred_y16 { 0 } else { 1 }
-            dec.per_mb_filter[mbx.to_u64()] = Vp8FilterParam { inner: dec.filter_params[index].inner || !skip, ..dec.filter_params[index] }
+            if filtered {
+                let index = dec.segment * 2 + if dec.use_pred_y16 { 0 } else { 1 }
+                dec.per_mb_filter[mbx.to_u64()] = Vp8FilterParam { inner: dec.filter_params[index].inner || !skip, ..dec.filter_params[index] }
+            }
         }
         vp8_save_tok_fast(part, tok, mut dec)
         // Prediction reads unfiltered rows, so keep them before filtering.
@@ -202,13 +204,14 @@ priv fn vp8_feed(data: [u8], frame: WebpFrame, alpha: [u8], mut sets: Vec<FeedSe
         let last = mby + 1 == dec.mbh
         let fh = frame.h.to_u64()
         for set in mut sets {
-            if set.deblock { continue }
+            if filtered && set.deblock { continue }
             let from = [row * 16, row * 8]
             let to = if last { [fh, (fh + 1) / 2] } else { [row * 16 + 16, row * 8 + 8] }
             feed_strip(mut set.feeds, dec, row, from, to, frame, alpha)
         }
-        if filtered && dec.filter_header.simple { vp8_simple_filter_strip(mut dec, 8 * ys, has_top) }
-        else if filtered { vp8_normal_filter_strip(mut dec, 8 * ys, 8 * cs, has_top) }
+        if !filtered { continue }
+        if dec.filter_header.simple { vp8_simple_filter_strip(mut dec, 8 * ys, has_top) }
+        else { vp8_normal_filter_strip(mut dec, 8 * ys, 8 * cs, has_top) }
         // The next row's filter still changes the last three rows of this one.
         let y_to = if last { fh } else { row * 16 + 8 }
         let c_to = if last { (fh + 1) / 2 } else { row * 8 + 4 }
@@ -365,8 +368,14 @@ pub fn webp_thumbnails(data: [u8], caps: Caps, orders: [jpeg.Order], profile: vi
         vp8_feed(payload, frame, alpha, mut sets)?
         for set in mut sets {
             if set.feeds.len() <= 3 { continue }
-            if !has_alpha && alpha.len() == 0 { alpha = Vec.filled(frame.w.to_u64() * frame.h.to_u64(), 255) }
-            feed_decoded(mut set.feeds[3], alpha, 0, frame.w.to_u64(), 0, frame.h.to_u64(), frame, 1, [])
+            if has_alpha {
+                feed_decoded(mut set.feeds[3], alpha, 0, frame.w.to_u64(), 0, frame.h.to_u64(), frame, 1, [])
+            } else {
+                // An opaque frame on a transparent canvas needs only one repeated alpha row.
+                let left = frame.left.to_u64()
+                for x in left..left + frame.w.to_u64() { set.feeds[3].row[x] = 255 }
+                for _ in 0..frame.h { feed_row(mut set.feeds[3]) }
+            }
         }
     } else {
         let bits = WebpBits { byte: 5 }

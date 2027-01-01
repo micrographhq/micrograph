@@ -635,11 +635,11 @@ priv fn vp8_mode16_cost(bit: [u32], mode: u32) -> u32 {
 
 /// Sixteen 4x4 predictions, giving up once they cost more than `limit`. Works in `e.rec`.
 @overflow(wrap)
-priv fn vp8_try4(mut e: Vp8Encoder, src: [u8], at: u64, rs: u64, mbx: u64, limit: u64) -> Option<Vp8Luma> {
+priv fn vp8_try4(mut e: Vp8Encoder, src: [u8], at: u64, rs: u64, mbx: u64, first_row: bool, limit: u64) -> Option<Vp8Luma> {
     let bits = vp8_cost(e.costs.bit, 0, 145)
     let out = Vp8Luma { score: vp8_score(0, bits, e.lambda), modes: [0; 16], y2: VP8_NO_LEVELS, levels: [VP8_NO_LEVELS; 16] }
     // Decoders give the lower rows' last block the samples above the macroblock.
-    let corner = if mbx + 1 < e.mbw || at < rs * 2 { std.bytes.load_u32_le(e.rec[0], at - rs + 16) } else { e.rec[0][at - rs + 15].to_u32() * 0x01010101 }
+    let corner = if mbx + 1 < e.mbw || first_row { std.bytes.load_u32_le(e.rec[0], at - rs + 16) } else { e.rec[0][at - rs + 15].to_u32() * 0x01010101 }
     let tops = [e.above[mbx * 9], e.above[mbx * 9 + 1], e.above[mbx * 9 + 2], e.above[mbx * 9 + 3]]
     let edge = [0u8; 16]
     let preds = [0u8; 160]
@@ -810,11 +810,13 @@ pub fn vp8_encode(w: u32, h: u32, y: [u8], ys: u64, cb: [u8], cr: [u8], cs: u64,
     let y1 = vp8_step(dc, ac, 96, 110)
     let rs = mbw * 16 + 24
     let rc = mbw * 8 + 24
-    let rec_y: Vec<u8> = Vec.filled(rs * (mbh * 16 + 1), 127)
-    let rec_u: Vec<u8> = Vec.filled(rc * (mbh * 8 + 1), 127)
-    let rec_v: Vec<u8> = Vec.filled(rc * (mbh * 8 + 1), 127)
-    for i in 1..mbh * 16 + 1 { rec_y[i * rs + 15] = 129 }
-    for i in 1..mbh * 8 + 1 { rec_u[i * rc + 15] = 129; rec_v[i * rc + 15] = 129 }
+    // Prediction reads only the preceding scanline and the current macroblock row.
+    // Keep the left sentinel in column 15 when carrying that scanline forward.
+    let rec_y: Vec<u8> = Vec.filled(rs * 17, 127)
+    let rec_u: Vec<u8> = Vec.filled(rc * 9, 127)
+    let rec_v: Vec<u8> = Vec.filled(rc * 9, 127)
+    for i in 1..17u64 { rec_y[i * rs + 15] = 129 }
+    for i in 1..9u64 { rec_u[i * rc + 15] = 129; rec_v[i * rc + 15] = 129 }
     let e = Vp8Encoder {
         mbw, mbh,
         y1_rest: vp8_without_dc(y1), y1: move y1,
@@ -833,6 +835,11 @@ pub fn vp8_encode(w: u32, h: u32, y: [u8], ys: u64, cb: [u8], cr: [u8], cs: u64,
     let refresh = std.num.max<u64>(96, mbw * mbh / 8)
     let skipped: u64 = 0
     for my in 0..mbh {
+        if my > 0 {
+            e.rec[0].copy_within(0, 16 * rs, rs)
+            e.rec[1].copy_within(0, 8 * rc, rc)
+            e.rec[2].copy_within(0, 8 * rc, rc)
+        }
         e.left = [0; 9]
         e.left_modes = [0; 4]
         for mx in 0..mbw {
@@ -845,12 +852,12 @@ pub fn vp8_encode(w: u32, h: u32, y: [u8], ys: u64, cb: [u8], cr: [u8], cs: u64,
             vp8_gather(y, my * 16 * ys + mx * 16, ys, 4, mut source)
             vp8_gather(cb, my * 8 * cs + mx * 8, cs, 2, mut colours[0..64])
             vp8_gather(cr, my * 8 * cs + mx * 8, cs, 2, mut colours[64..128])
-            let at = (my * 16 + 1) * rs + 16 + mx * 16
+            let at = rs + 16 + mx * 16
             let luma = vp8_try16(e, source, at, rs, mx, my, mut whole)
             let is16 = true
-            if vp8_try4(mut e, source, at, rs, mx, luma.score) is .Some(fine) { luma = fine; is16 = false }
+            if vp8_try4(mut e, source, at, rs, mx, my == 0, luma.score) is .Some(fine) { luma = fine; is16 = false }
             else { vp8_scatter(whole, 4, mut e.rec[0], at, rs) }
-            let (chroma_mode, chroma) = vp8_choose_chroma(mut e, colours, (my * 8 + 1) * rc + 16 + mx * 8, rc, mx, my)
+            let (chroma_mode, chroma) = vp8_choose_chroma(mut e, colours, rc + 16 + mx * 8, rc, mx, my)
             let any = luma.y2.end
             for l in luma.levels { any |= l.end }
             for l in chroma { any |= l.end }
