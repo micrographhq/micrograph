@@ -110,6 +110,25 @@ priv fn over(v: u8, under: u8, alpha: u32) -> u8 {
 @inline(always)
 priv fn on_white(v: u32, alpha: u32) -> u32 { over((v & 255).to_u8(), 255, alpha).to_u32() }
 
+/// Luma has one alpha per sample. Round the weighted sum divided by 255
+/// using two high-byte extractions. Even 255*255 + 128 + 254 fits in u16.
+@overflow(wrap)
+priv fn feed_luma(row: [u8], alpha: [u8], white: u8, mut dst: [u8]) {
+    let mask = std.simd.i16x16.splat(255)
+    let shift = std.simd.i16x16.splat(8)
+    let under = std.simd.i16x16.splat(white.to_i16())
+    let x: u64 = 0
+    while x + 16 <= row.len() {
+        let a = std.simd.i16x16.widen_u8(std.simd.u8x16.load(alpha, x))
+        let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(row, x))
+        let t = v * a + under * (mask - a) + std.simd.i16x16.splat(128)
+        let result = ((t + ((t >> shift) & mask)) >> shift) & mask
+        std.simd.u8x16.store(vp8_pack8_16(result), mut dst, x)
+        x += 16
+    }
+    while x < row.len() { dst[x] = over(row[x], white, alpha[x].to_u32()); x += 1 }
+}
+
 /// Rows `from..to` of a decoded plane, whose first one starts at `at`. `sub` is 1 for luma and
 /// 2 for chroma. `alpha` has one byte per luma sample, or is empty.
 @overflow(wrap)
@@ -121,15 +140,18 @@ priv fn feed_decoded(mut f: Feed, src: [u8], at: u64, stride: u64, from: u64, to
     for y in from..to {
         let start = at + (y - from) * stride
         let row = src[start..start + width]
-        std.buf.copy_from_slice(mut f.row.items, left, row, 0, width)
-        if alpha.len() != 0 {
-            let a0 = y * sub * fw
-            let a1 = if sub == 2 && y * 2 + 1 < fh { a0 + fw } else { a0 }
+        if alpha.len() == 0 {
+            std.buf.copy_from_slice(mut f.row.items, left, row, 0, width)
+        } else if sub == 1 {
+            feed_luma(row, alpha[y * fw..y * fw + width], f.white, mut f.row.slice_mut(left, left + width))
+        } else {
+            let a0 = y * 2 * fw
+            let a1 = if y * 2 + 1 < fh { a0 + fw } else { a0 }
             for x in 0..width {
-                let x0 = x * sub
-                let x1 = if x0 + sub - 1 < fw { x0 + sub - 1 } else { x0 }
+                let x0 = x * 2
+                let x1 = if x0 + 1 < fw { x0 + 1 } else { x0 }
                 let a = (alpha[a0 + x0].to_u32() + alpha[a0 + x1].to_u32() + alpha[a1 + x0].to_u32() + alpha[a1 + x1].to_u32() + 2) >> 2
-                if a != 255 { f.row[left + x] = over(row[x], f.white, a) }
+                f.row[left + x] = over(row[x], f.white, a)
             }
         }
         feed_row(mut f)
@@ -484,8 +506,14 @@ priv fn without(v: u8, under: u8, alpha: u32) -> u8 {
 
 /// An ALPH chunk's payload: the mask as the green of a lossless image, less that image's header.
 priv fn webp_alpha(w: u32, h: u32, alpha: [u8], stride: u64) -> Vec<u8> {
-    let pixels: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
-    for y in 0..h.to_u64() { for x in 0..w.to_u64() { pixels.push_bytes([0, alpha[y * stride + x], 0, 255]) } }
+    let width = w.to_u64()
+    let pixels: Vec<u8> = Vec.filled(width * h.to_u64() * 4, 0)
+    for y in 0..h.to_u64() {
+        let row = pixels.slice_mut(y * width * 4, (y + 1) * width * 4)
+        for x in 0..width {
+            std.bytes.store_u32_le_slice(mut row, 4 * x, 0xff000000 | (alpha[y * stride + x].to_u32() << 8))
+        }
+    }
     let out: Vec<u8> = [1]
     let file = webp_encode(Image { w, h, pixels: move pixels })
     out.push_bytes(file[25..20 + le32(file, 16).to_u64()])
