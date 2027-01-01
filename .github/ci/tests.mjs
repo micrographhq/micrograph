@@ -17,7 +17,7 @@ if (mode === '--fast') {
   if (selected.site) {
     run('worker/prepare.mjs');
     run('scripts/check-demo.mjs');
-    files.push('test/worker.test.mjs');
+    files.push(...selected.siteFiles);
   }
   if (!files.length) {
     console.log('No affected Node tests.');

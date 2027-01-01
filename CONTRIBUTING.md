@@ -57,7 +57,7 @@ Rebuild the three Wasm files with `npm run build`, `npm run build:cells` and
 The PR workflow reads the complete merge diff. It combines the rules in
 [`.github/ci/plan.mjs`](.github/ci/plan.mjs). Keep these rules and `test/ci.test.mjs` in sync when adding dependencies.
 Unknown paths and shared engine changes run the broad checks. The slow orientation, quality and variant sweeps
-run on Node 24 for those PRs. Node 26 repeats the Node-specific integration suites. The site builds once.
+run on Node 24 for those PRs. Node 26 repeats the Node-specific integration suites. The site builds once. The orientation reference uses its generated module, so it runs in that job when selected.
 The local changed command covers Node tests only. CI also checks packed installations, browser and Workers
 execution, and representative output parity with a fresh engine build when relevant.
 

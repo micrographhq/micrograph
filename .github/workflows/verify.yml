@@ -67,7 +67,9 @@ jobs:
             site/package-lock.json
       - run: npm install --no-audit --no-fund
       - run: node worker/prepare.mjs && node scripts/check-demo.mjs
-      - run: node --test test/worker.test.mjs
+      - run: node .github/ci/tests.mjs
+        env:
+          TEST_FILES: ${{ toJSON(fromJSON(needs.plan.outputs.plan).siteFiles) }}
   blood:
     needs: plan
     if: fromJSON(needs.plan.outputs.plan).blood
