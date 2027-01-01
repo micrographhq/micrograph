@@ -14,6 +14,12 @@ npm install @micrograph/core
 
 It reads JPEG, WebP, PNG and GIF, and writes JPEG, WebP and PNG.
 
+## Blood
+
+Micrograph is written in [Blood](https://blood-lang.org), which is still early pre-alpha. The JavaScript and package APIs stay the same between updates.
+
+The [Node image server](/docs/server-node/) and [Cloudflare Worker](/docs/cloudflare/) use Node and Workers for HTTPS, cryptography, and signed addresses. They leave Blood’s TLS and cryptography unused until Blood has a stable release.
+
 ## Node
 
 ```js

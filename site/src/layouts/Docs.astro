@@ -121,98 +121,219 @@ const jsonLd = [
     </div>
   </main>
   <script is:inline>
-    for (const pre of document.querySelectorAll('.content pre')) {
-      pre.tabIndex = 0;
-      if (pre.nextElementSibling?.classList.contains('copy')) continue;
-      const wrap = document.createElement('div');
-      wrap.className = 'code';
-      pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
-      const more = () => wrap.classList.toggle('more', pre.scrollWidth - pre.clientWidth - pre.scrollLeft > 2);
-      pre.addEventListener('scroll', more, { passive: true });
-      new ResizeObserver(more).observe(pre);
-      document.fonts.ready.then(more);
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'copy';
-      button.textContent = 'Copy';
-      button.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(pre.textContent);
-          button.textContent = 'Copied';
-        } catch {
-          getSelection().selectAllChildren(pre);
-          button.textContent = 'Selected';
-        }
-        setTimeout(() => { button.textContent = 'Copy'; }, 1500);
-      };
-      wrap.appendChild(button);
-    }
-    for (const heading of document.querySelectorAll('.content :is(h2, h3)[id]')) {
-      const link = document.createElement('a');
-      link.className = 'anchor';
-      link.href = '#' + heading.id;
-      link.setAttribute('aria-label', 'Copy link to ' + heading.textContent.trim());
-      link.textContent = '#';
-      link.onclick = async (e) => {
-        e.preventDefault();
-        const url = new URL('#' + heading.id, location.href).href;
-        history.replaceState(null, '', '#' + heading.id);
-        try {
-          await navigator.clipboard.writeText(url);
-          link.textContent = 'Copied';
-          link.classList.add('copied');
-          setTimeout(() => { link.textContent = '#'; link.classList.remove('copied'); }, 1500);
-        } catch {}
-      };
-      heading.appendChild(link);
-    }
-    // Phones put a long name above its description instead of beside it.
-    for (const table of document.querySelectorAll('.content table')) {
-      if ([...table.querySelectorAll('tbody td:first-child')].some((cell) => cell.textContent.length > 16)) table.className = 'long';
-    }
-    // Keep the section list in view, and mark the heading that is on screen.
-    const sectionsNav = document.querySelector('.sections');
-    if (sectionsNav) {
-      const track = sectionsNav.querySelector('.sections-track');
-      const links = [...track.querySelectorAll('a')];
-      const heads = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1)))).filter(Boolean);
-      const fade = () => {
-        track.classList.toggle('fade-left', track.scrollLeft > 2);
-        track.classList.toggle('fade-right', track.scrollWidth - track.clientWidth - track.scrollLeft > 2);
-      };
-      const reveal = (link) => {
-        const left = link.offsetLeft - 28;
-        const right = link.offsetLeft + link.offsetWidth + 28;
-        if (left < track.scrollLeft) track.scrollLeft = Math.max(0, left);
-        else if (right > track.scrollLeft + track.clientWidth) track.scrollLeft = right - track.clientWidth;
-      };
-      let active = null;
-      const mark = () => {
-        const edge = sectionsNav.getBoundingClientRect().bottom + 32;
-        let head = heads[0];
-        for (const heading of heads) if (heading.getBoundingClientRect().top <= edge) head = heading;
-        if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) head = heads[heads.length - 1];
-        const link = head && links.find((item) => item.hash === '#' + head.id);
-        if (!link || link === active) return;
-        active?.removeAttribute('aria-current');
-        link.setAttribute('aria-current', 'location');
-        active = link;
-        reveal(link);
+    const toc = document.querySelector('.toc');
+    const toggle = toc.querySelector('.toc-toggle');
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    const docsPath = (pathname) => {
+      if (pathname === '/docs' || pathname === '/docs/') return '/docs/';
+      const match = pathname.match(/^\/docs\/([\w-]+)\/?$/);
+      return match ? `/docs/${match[1]}/` : null;
+    };
+    let pageCtl = new AbortController();
+    let trip = 0;
+
+    const setupContent = () => {
+      pageCtl.abort();
+      pageCtl = new AbortController();
+      const { signal } = pageCtl;
+      for (const pre of document.querySelectorAll('.content pre')) {
+        pre.tabIndex = 0;
+        if (pre.parentElement?.classList.contains('code')) continue;
+        const wrap = document.createElement('div');
+        wrap.className = 'code';
+        pre.parentNode.insertBefore(wrap, pre);
+        wrap.appendChild(pre);
+        const more = () => wrap.classList.toggle('more', pre.scrollWidth - pre.clientWidth - pre.scrollLeft > 2);
+        pre.addEventListener('scroll', more, { passive: true });
+        new ResizeObserver(more).observe(pre);
+        document.fonts.ready.then(more);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'copy';
+        button.textContent = 'Copy';
+        button.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(pre.textContent);
+            button.textContent = 'Copied';
+          } catch {
+            getSelection().selectAllChildren(pre);
+            button.textContent = 'Selected';
+          }
+          setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+        };
+        wrap.appendChild(button);
+      }
+      for (const heading of document.querySelectorAll('.content :is(h2, h3)[id]')) {
+        if (heading.querySelector('a.anchor')) continue;
+        const link = document.createElement('a');
+        link.className = 'anchor';
+        link.href = '#' + heading.id;
+        link.setAttribute('aria-label', 'Copy link to ' + heading.textContent.trim());
+        link.textContent = '#';
+        link.onclick = async (e) => {
+          e.preventDefault();
+          const url = new URL('#' + heading.id, location.href).href;
+          history.replaceState(history.state, '', '#' + heading.id);
+          try {
+            await navigator.clipboard.writeText(url);
+            link.textContent = 'Copied';
+            link.classList.add('copied');
+            setTimeout(() => { link.textContent = '#'; link.classList.remove('copied'); }, 1500);
+          } catch {}
+        };
+        heading.appendChild(link);
+      }
+      // Phones put a long name above its description instead of beside it.
+      for (const table of document.querySelectorAll('.content table')) {
+        if ([...table.querySelectorAll('tbody td:first-child')].some((cell) => cell.textContent.length > 16)) table.className = 'long';
+      }
+      // Keep the section list in view, and mark the heading that is on screen.
+      const sectionsNav = document.querySelector('.sections');
+      if (sectionsNav) {
+        const track = sectionsNav.querySelector('.sections-track');
+        const links = [...track.querySelectorAll('a')];
+        const heads = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1)))).filter(Boolean);
+        const fade = () => {
+          track.classList.toggle('fade-left', track.scrollLeft > 2);
+          track.classList.toggle('fade-right', track.scrollWidth - track.clientWidth - track.scrollLeft > 2);
+        };
+        const reveal = (link) => {
+          const left = link.offsetLeft - 28;
+          const right = link.offsetLeft + link.offsetWidth + 28;
+          if (left < track.scrollLeft) track.scrollLeft = Math.max(0, left);
+          else if (right > track.scrollLeft + track.clientWidth) track.scrollLeft = right - track.clientWidth;
+        };
+        let active = null;
+        const mark = () => {
+          const edge = sectionsNav.getBoundingClientRect().bottom + 32;
+          let head = heads[0];
+          for (const heading of heads) if (heading.getBoundingClientRect().top <= edge) head = heading;
+          if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) head = heads[heads.length - 1];
+          const link = head && links.find((item) => item.hash === '#' + head.id);
+          if (!link || link === active) return;
+          active?.removeAttribute('aria-current');
+          link.setAttribute('aria-current', 'location');
+          active = link;
+          reveal(link);
+          fade();
+        };
+        track.addEventListener('scroll', fade, { passive: true, signal });
+        new ResizeObserver(() => { fade(); mark(); }).observe(track);
+        addEventListener('scroll', mark, { passive: true, signal });
+        addEventListener('hashchange', mark, { signal });
         fade();
-      };
-      track.addEventListener('scroll', fade, { passive: true });
-      new ResizeObserver(() => { fade(); mark(); }).observe(track);
-      addEventListener('scroll', mark, { passive: true });
-      addEventListener('hashchange', mark);
-      fade();
-      mark();
-    }
+        mark();
+      }
+    };
+
+    const runScripts = (root) => {
+      for (const old of root.querySelectorAll('script')) {
+        const script = document.createElement('script');
+        for (const attr of old.attributes) script.setAttribute(attr.name, attr.value);
+        script.textContent = old.textContent;
+        old.replaceWith(script);
+      }
+    };
+
+    const takeHead = (next) => {
+      document.title = next.title;
+      for (const selector of [
+        'meta[name="description"]',
+        'meta[property="og:title"]',
+        'meta[property="og:description"]',
+        'meta[property="og:url"]',
+        'meta[name="twitter:title"]',
+        'meta[name="twitter:description"]',
+        'link[rel="canonical"]',
+        'link[rel="alternate"][type="text/markdown"]',
+      ]) {
+        const from = next.querySelector(selector);
+        const into = document.querySelector(selector);
+        if (!from || !into) continue;
+        for (const attr of from.attributes) into.setAttribute(attr.name, attr.value);
+      }
+      for (const old of document.querySelectorAll('script[type="application/ld+json"]')) old.remove();
+      for (const from of next.querySelectorAll('script[type="application/ld+json"]')) {
+        const script = document.createElement('script');
+        script.type = 'application/ld+json';
+        script.textContent = from.textContent;
+        document.head.appendChild(script);
+      }
+      const seen = new Set([...document.querySelectorAll('style')].map((style) => style.textContent));
+      for (const from of next.querySelectorAll('style')) {
+        if (seen.has(from.textContent)) continue;
+        document.head.appendChild(from.cloneNode(true));
+        seen.add(from.textContent);
+      }
+    };
+
+    const markSidebar = (path, next) => {
+      for (const link of toc.querySelectorAll('a')) {
+        const on = docsPath(new URL(link.href).pathname) === path;
+        if (on) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      }
+      const current = toc.querySelector('[aria-current]');
+      const fetched = next.querySelector('.toc [aria-current]');
+      toc.querySelector('.toc-page').textContent = (fetched ?? current)?.textContent.trim() ?? next.querySelector('h1')?.textContent ?? '';
+      toc.querySelector('.toc-where').textContent = current?.closest('.toc-group')?.querySelector('.toc-title')?.textContent
+        ?? next.querySelector('.toc-where')?.textContent
+        ?? '';
+      if (current && current.offsetTop + current.offsetHeight > toc.clientHeight) toc.scrollTop = current.offsetTop - toc.clientHeight / 2;
+    };
+
+    const showDocs = async (href, push) => {
+      const url = new URL(href, location.href);
+      const path = docsPath(url.pathname);
+      if (!path) {
+        location.href = url.href;
+        return;
+      }
+      const id = ++trip;
+      const content = document.querySelector('.content');
+      if (!reduce.matches) document.documentElement.classList.add('swapping');
+      const pending = fetch(url.href, { headers: { accept: 'text/html' } });
+      if (!reduce.matches) await new Promise((resolve) => setTimeout(resolve, 80));
+      let response;
+      try {
+        response = await pending;
+      } catch {
+        location.href = url.href;
+        return;
+      }
+      if (id !== trip) return;
+      if (!response.ok) {
+        location.href = url.href;
+        return;
+      }
+      const next = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const article = next.querySelector('.content');
+      if (!article) {
+        location.href = url.href;
+        return;
+      }
+      takeHead(next);
+      content.replaceWith(article);
+      runScripts(article);
+      markSidebar(docsPath(new URL(response.url).pathname) ?? path, next);
+      setupContent();
+      dispatchEvent(new Event('docs:page'));
+      if (push) history.pushState({ docs: true }, '', url.pathname + url.search + url.hash);
+      if (url.hash) document.getElementById(decodeURIComponent(url.hash.slice(1)))?.scrollIntoView({ behavior: reduce.matches ? 'auto' : 'smooth', block: 'start' });
+      else scrollTo(0, 0);
+      document.documentElement.classList.remove('swapping');
+      if (!reduce.matches) {
+        article.classList.remove('arriving');
+        void article.offsetWidth;
+        article.classList.add('arriving');
+      }
+    };
+
+    setupContent();
     // On a short window, keep the current page in sight in the list.
-    const list = document.querySelector('.toc'), current = list.querySelector('[aria-current]');
-    if (current && current.offsetTop + current.offsetHeight > list.clientHeight) list.scrollTop = current.offsetTop - list.clientHeight / 2;
+    const current = toc.querySelector('[aria-current]');
+    if (current && current.offsetTop + current.offsetHeight > toc.clientHeight) toc.scrollTop = current.offsetTop - toc.clientHeight / 2;
     // Small screens show the list of pages when the bar above the page is tapped.
-    const toc = document.querySelector('.toc'), toggle = toc.querySelector('.toc-toggle');
     const open = (yes) => toggle.setAttribute('aria-expanded', yes);
     const isOpen = () => toggle.getAttribute('aria-expanded') === 'true';
     toggle.onclick = () => open(!isOpen());
@@ -223,6 +344,32 @@ const jsonLd = [
       if (e.key !== 'Escape' || !isOpen()) return;
       open(false);
       toggle.focus();
+    });
+    addEventListener('click', (e) => {
+      if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const section = e.target.closest('.sections a[href^="#"]');
+      if (section) {
+        const target = document.getElementById(decodeURIComponent(section.hash.slice(1)));
+        if (!target) return;
+        e.preventDefault();
+        target.scrollIntoView({ behavior: reduce.matches ? 'auto' : 'smooth', block: 'start' });
+        history.pushState(history.state, '', section.hash);
+        return;
+      }
+      const a = e.target.closest('a[href]');
+      if (!a || a.target || a.hasAttribute('download')) return;
+      const url = new URL(a.href, location.href);
+      if (url.origin !== location.origin) return;
+      const next = docsPath(url.pathname);
+      const here = docsPath(location.pathname);
+      if (!next || !here) return;
+      if (next === here && url.search === location.search) return;
+      e.preventDefault();
+      showDocs(url.href, true);
+    }, true);
+    addEventListener('popstate', () => {
+      if (!docsPath(location.pathname)) return;
+      showDocs(location.href, false);
     });
   </script>
   <script type="module" src="/smear.js"></script>
@@ -308,6 +455,10 @@ const jsonLd = [
     image-rendering: pixelated;
   }
   .content { min-width: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    html.swapping .content { opacity: 0; filter: blur(18px); transition: opacity 80ms ease-in, filter 80ms ease-in; }
+    .content.arriving { animation: page-in 120ms ease-out; }
+  }
   .doc-header { margin-bottom: 32px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
   #sheet.live .doc-header { border-bottom-color: transparent; }
   .doc-header h1 { margin: 0 0 14px; font: clamp(28px, 3.6vw, 40px)/1.15 var(--display); letter-spacing: -0.02em; text-wrap: balance; }

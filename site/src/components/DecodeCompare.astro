@@ -3,7 +3,7 @@
 <figure class="decode-compare" data-decode-compare hidden>
   <div class="organic-rule" aria-hidden="true"></div>
   <figcaption>
-    <b>A 24-megapixel photo, two ways</b>
+    <b>A 20-megapixel photo, two ways</b>
     <span>Play it, or drag the bar. Most tools keep every pixel until the shrink. Micrograph keeps a few rows.</span>
   </figcaption>
   <div class="decode-toolbar">
@@ -22,49 +22,47 @@
     <section class="decode-side" data-side="typical">
       <h3>Typical decoder</h3>
       <p class="decode-stage" data-stage>Waiting</p>
-      <canvas data-source width="180" height="270" role="img" aria-label="Typical decoder holding the whole photo"></canvas>
+      <canvas data-source width="180" height="225" role="img" aria-label="Typical decoder holding the whole photo"></canvas>
       <p class="decode-hold">Holds every decoded row</p>
-      <div class="decode-meter">
-        <span>Pixels in memory</span>
-        <b data-memory>0 MB</b>
-        <i data-bar></i>
-      </div>
-      <div class="decode-time">
-        <span>Time</span>
-        <b data-time>0 ms</b>
-      </div>
       <div class="decode-out">
-        <canvas data-out width="68" height="102" role="img" aria-label="Typical decoder result"></canvas>
-        <span>
+        <canvas data-out width="68" height="85" role="img" aria-label="Typical decoder result"></canvas>
+        <div class="decode-result">
+          <div class="decode-meter">
+            <span>Pixels in memory</span>
+            <b data-memory>0 MB</b>
+          </div>
+          <div class="decode-time">
+            <span>Time</span>
+            <b data-time>0 ms</b>
+          </div>
           <span data-out-label>No result yet</span>
           <span data-quality hidden></span>
-        </span>
+        </div>
       </div>
     </section>
     <section class="decode-side is-ours" data-side="micrograph">
       <h3>Micrograph</h3>
       <p class="decode-stage" data-stage>Waiting</p>
-      <canvas data-source width="180" height="270" role="img" aria-label="Micrograph holding a few rows"></canvas>
+      <canvas data-source width="180" height="225" role="img" aria-label="Micrograph holding a few rows"></canvas>
       <p class="decode-hold">Holds a few rows, then drops them</p>
-      <div class="decode-meter">
-        <span>Pixels in memory</span>
-        <b data-memory>0.04 MB</b>
-        <i data-bar></i>
-      </div>
-      <div class="decode-time">
-        <span>Time</span>
-        <b data-time>0 ms</b>
-      </div>
       <div class="decode-out">
-        <canvas data-out width="68" height="102" role="img" aria-label="Micrograph result"></canvas>
-        <span>
+        <canvas data-out width="68" height="85" role="img" aria-label="Micrograph result"></canvas>
+        <div class="decode-result">
+          <div class="decode-meter">
+            <span>Pixels in memory</span>
+            <b data-memory>0.04 MB</b>
+          </div>
+          <div class="decode-time">
+            <span>Time</span>
+            <b data-time>0 ms</b>
+          </div>
           <span data-out-label>No result yet</span>
           <span data-quality hidden></span>
-        </span>
+        </div>
       </div>
     </section>
   </div>
-  <p class="decode-note" data-note>Fit inside 2048 px. A typical decoder still unpacks all 24 megapixels. Micrograph reads this JPEG at 1/2 size, then shrinks. Times are rough, from native Sharp and native Micrograph on this photo. SSIMULACRA2 compares each result with a careful Sharp resize, where 100 is the same.</p>
+  <p class="decode-note" data-note>Fit inside 2048 px. A typical decoder still unpacks all 20 megapixels. Micrograph reads this JPEG at 1/2 size, then shrinks. Times are rough, from native Sharp and native Micrograph on this photo. SSIMULACRA2 compares each result with a careful Sharp resize, where 100 is the same.</p>
   <div class="organic-rule" aria-hidden="true"></div>
 </figure>
 
@@ -88,21 +86,20 @@
       stage: el.querySelector('[data-stage]'),
       memory: el.querySelector('[data-memory]'),
       time: el.querySelector('[data-time]'),
-      bar: el.querySelector('[data-bar]'),
       outLabel: el.querySelector('[data-out-label]'),
       quality: el.querySelector('[data-quality]'),
     }));
 
-    const PHOTO = { w: 4000, h: 6000, mp: 24, fullMb: 72 };
-    const SIZE = { decode: '1/2', outW: 1365, outH: 2048 };
-    const TIME = { typical: 470, ours: 55 };
-    const QUALITY = { typical: 84.8, ours: 82.6 };
+    const PHOTO = { w: 4000, h: 5000, mp: 20, fullMb: 60 };
+    const SIZE = { decode: '1/2', outW: 1638, outH: 2048 };
+    const TIME = { typical: 436, ours: 105 };
+    const QUALITY = { typical: 71.4, ours: 77.0 };
     const OURS_MB = 0.04;
     const TYPICAL_DONE = 0.9;
     const OURS_DONE = TYPICAL_DONE * TIME.ours / TIME.typical;
     const PLAY_MS = TIME.typical / TYPICAL_DONE;
     const COLS = 40;
-    const ROWS = 60;
+    const ROWS = 50;
     const WINDOW = 6;
 
     let progress = reduce ? 1 : 0;
@@ -155,7 +152,7 @@
       if (!cells) return;
 
       const cols = side.ours ? 32 : COLS;
-      const rows = side.ours ? 48 : ROWS;
+      const rows = side.ours ? 40 : ROWS;
       const gap = Math.max(1, Math.round(width / (cols * 8)));
       const cw = (width - gap) / cols;
       const ch = (height - gap) / rows;
@@ -213,7 +210,7 @@
         const u = (t - 0.62) / 0.28;
         return { phase: 'shrink', scan: ROWS, fill: u, mb: PHOTO.fullMb, stage: 'Shrinking the full image', memory: `${PHOTO.fullMb} MB`, time: ms(t / TYPICAL_DONE * TIME.typical) };
       }
-      return { phase: 'done', scan: ROWS, fill: 1, mb: PHOTO.fullMb, stage: 'Done, after holding 72 MB', memory: `${PHOTO.fullMb} MB`, time: `about ${TIME.typical} ms` };
+      return { phase: 'done', scan: ROWS, fill: 1, mb: PHOTO.fullMb, stage: `Done, after holding ${PHOTO.fullMb} MB`, memory: `${PHOTO.fullMb} MB`, time: `about ${TIME.typical} ms` };
     }
 
     function oursState(t) {
@@ -235,10 +232,9 @@
         side.stage.textContent = state.stage;
         side.memory.textContent = state.memory;
         side.time.textContent = state.time;
-        side.bar.style.setProperty('--fill', `${clamp(state.mb / PHOTO.fullMb, 0.02, 1) * 100}%`);
         side.outLabel.textContent = state.fill <= 0 ? 'No result yet' : state.fill < 1 ? 'Writing the result' : `${SIZE.outW} × ${SIZE.outH}`;
         side.quality.hidden = state.fill < 1;
-        side.quality.textContent = state.fill < 1 ? '' : `SSIMULACRA2 ${side.ours ? QUALITY.ours : QUALITY.typical}`;
+        side.quality.textContent = state.fill < 1 ? '' : `SSIMULACRA2 ${(side.ours ? QUALITY.ours : QUALITY.typical).toFixed(1)}`;
         side.el.classList.toggle('is-busy', state.phase !== 'wait' && state.phase !== 'done');
         side.el.classList.toggle('is-done', state.phase === 'done');
       }
@@ -246,7 +242,7 @@
       scrub.style.setProperty('--progress', `${progress * 100}%`);
       scrub.ariaValueText = progress <= 0 ? 'Start' : progress >= 1 ? 'Finished' : `${Math.round(progress * 100)} percent`;
       playBtn.textContent = playing ? 'Pause' : progress >= 1 ? 'Replay' : 'Play';
-      note.textContent = 'Fit inside 2048 px. A typical decoder still unpacks all 24 megapixels. Micrograph reads this JPEG at 1/2 size, then shrinks. Times are rough, from native Sharp and native Micrograph on this photo. SSIMULACRA2 compares each result with a careful Sharp resize, where 100 is the same.';
+      note.textContent = 'Fit inside 2048 px. A typical decoder still unpacks all 20 megapixels. Micrograph reads this JPEG at 1/2 size, then shrinks. Times are rough, from native Sharp and native Micrograph on this photo. SSIMULACRA2 compares each result with a careful Sharp resize, where 100 is the same.';
     }
 
     function stop() {
@@ -292,7 +288,7 @@
     });
     const img = new Image();
     img.decoding = 'async';
-    img.src = '/examples/glasses.jpg';
+    img.src = '/examples/pachinko.jpg';
     img.decode().then(() => {
       photo = img;
       cells = samplePhoto(img);
@@ -432,7 +428,7 @@
     display: block;
     width: min(100%, 340px);
     height: auto;
-    aspect-ratio: 2 / 3;
+    aspect-ratio: 4 / 5;
     background: var(--slab, #170b0e);
     border: 1px solid var(--line);
     image-rendering: pixelated;
@@ -447,8 +443,6 @@
     display: grid;
     grid-template-columns: 1fr auto;
     gap: 8px 12px;
-    margin-top: 14px;
-    max-width: 340px;
     font-variant-numeric: tabular-nums;
   }
   .decode-meter span,
@@ -465,41 +459,31 @@
     display: grid;
     grid-template-columns: 1fr auto;
     gap: 8px 12px;
-    margin-top: 10px;
-    max-width: 340px;
     font-variant-numeric: tabular-nums;
-  }
-  .decode-meter i {
-    grid-column: 1 / -1;
-    display: block;
-    height: 12px;
-    background:
-      linear-gradient(var(--accent), var(--accent)) 0 0 / var(--fill, 2%) 100% no-repeat,
-      #221416;
-  }
-  .decode-side:not(.is-ours) .decode-meter i {
-    background:
-      linear-gradient(var(--rest), var(--rest)) 0 0 / var(--fill, 2%) 100% no-repeat,
-      #221416;
   }
   .decode-out {
     display: flex;
-    align-items: center;
-    gap: 12px;
+    align-items: start;
+    gap: 14px;
     margin-top: 16px;
+    max-width: 340px;
   }
   .decode-out canvas {
     width: 96px;
-    height: 144px;
+    height: 120px;
+    flex: 0 0 auto;
     background: var(--slab, #170b0e);
     border: 1px solid var(--line);
     image-rendering: auto;
   }
-  .decode-out > span {
+  .decode-result {
     display: grid;
-    gap: 2px;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
   }
   .decode-out span { font-family: var(--display); }
+  .decode-out [data-out-label] { margin-top: 4px; }
   .decode-out [data-quality] {
     color: var(--muted);
     font: 14px/1.4 var(--display);
@@ -512,7 +496,6 @@
     .decode-speed { width: 100%; }
     .decode-speed button { flex: 1 1 0; }
     .decode-side canvas[data-source],
-    .decode-meter,
-    .decode-time { max-width: none; width: min(100%, 340px); }
+    .decode-out { max-width: none; width: min(100%, 340px); }
   }
 </style>

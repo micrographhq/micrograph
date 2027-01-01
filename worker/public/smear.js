@@ -5,13 +5,14 @@ import { DROPLET, PART, STRAND, control, follow, here, menu, wormMenu, write } f
 
 const homes = [...document.querySelectorAll('.cell')]; // which the stylesheet puts clear of the text
 // Drawn as parts of a cell, like the front page's buttons.
-const members = [
+const gather = () => [
   here,
   ...[...field.querySelectorAll('.copy')].map((el) => ({ el, kind: DROPLET })),
   ...[...field.querySelectorAll('.quiet, .doc-header, .organic-rule')].map((el) => ({ el, kind: STRAND })),
   ...[...field.querySelectorAll('.charts thead')].map((el) => ({ el, kind: STRAND, thin: true })),
   ...[...field.querySelectorAll('.tabs')].map((tabs) => ({ get el() { return tabs.querySelector(':checked').parentElement; }, kind: STRAND })),
 ];
+let members = gather();
 const FAR = 1e5; // where the membrane goes, as this page has none
 const mouse = { x: 0, y: 0, present: false }; // in the window
 const glow = { x: 0, y: 0 }; // follows the mouse, in CSS pixels from the field's corner
@@ -194,6 +195,15 @@ calm.addEventListener('change', update);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { cancelAnimationFrame(frame); frame = 0; }
   else wake();
+});
+addEventListener('docs:page', () => {
+  members = gather();
+  if (!wasm) return;
+  parts?.free();
+  parts = allocate(members.length * PART, Float32Array);
+  resize();
+  settle();
+  wake();
 });
 // Without the cells the page still works.
 start().then(() => {

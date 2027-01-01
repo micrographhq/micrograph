@@ -89,7 +89,7 @@ button:enabled:is(:hover,:focus-visible){background:var(--hover);border-color:va
 .quiet:hover{color:var(--ink)}
 @keyframes page-in{from{opacity:0;filter:blur(18px)}to{opacity:1;filter:blur(0)}}
 @media(prefers-reduced-motion:no-preference){
-  main{animation:page-in 280ms ease-out;transition:opacity 160ms ease-in,filter 160ms ease-in}
+  main{animation:page-in 120ms ease-out;transition:opacity 80ms ease-in,filter 80ms ease-in}
   html.leaving main{opacity:0;filter:blur(18px)}
 }
 #menu{position:absolute;z-index:1;top:24px;left:0;right:0;width:max-content;height:44px;margin:auto;display:flex;align-items:center;gap:24px;font:15px/28px var(--display)}
@@ -112,4 +112,4 @@ fieldset input{position:absolute;inset:0;min-height:0;height:100%;margin:0;opaci
 .live .quiet{text-decoration:none}
 ${css}</style></head><body>
 <nav id="menu" aria-label="Pages">${menu.map(([to, name]) => `<a href="${to}"${to === here ? ' aria-current="page"' : ''}>${name}</a>`).join('')}<a href="https://github.com/micrographhq/micrograph">GitHub<svg class="ext" viewBox="0 0 5 5" width="10" height="10" shape-rendering="crispEdges" aria-hidden="true"><path d="M1 0h4v4h-1V1H1zM3 1h1v1H3zM2 2h1v1H2zM1 3h1v1H1zM0 4h1v1H0z" fill="currentColor"/></svg></a></nav>
-${body}<script nonce="${nonce}">addEventListener('pageshow',()=>document.documentElement.classList.remove('leaving'));if(!matchMedia('(prefers-reduced-motion: reduce)').matches)addEventListener('click',e=>{if(e.defaultPrevented||e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=e.target.closest('a[href]');if(!a||a.target||a.hasAttribute('download'))return;const u=new URL(a.href,location.href);if(u.origin!==location.origin||u.pathname===location.pathname&&u.search===location.search)return;e.preventDefault();document.documentElement.classList.add('leaving');setTimeout(()=>{location.href=a.href},160)});</script></body></html>`;
+${body}<script nonce="${nonce}">addEventListener('pageshow',()=>document.documentElement.classList.remove('leaving'));if(!matchMedia('(prefers-reduced-motion: reduce)').matches)addEventListener('click',e=>{if(e.defaultPrevented||e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=e.target.closest('a[href]');if(!a||a.target||a.hasAttribute('download'))return;const u=new URL(a.href,location.href);if(u.origin!==location.origin||u.pathname===location.pathname&&u.search===location.search)return;e.preventDefault();document.documentElement.classList.add('leaving');setTimeout(()=>{location.href=a.href},80)});</script></body></html>`;

@@ -8,13 +8,13 @@ order: 13
 
 ## Streaming decode and resize
 
-Most tools decode a whole image, then shrink it. They hold the photo in memory more than once, and a 24-megapixel image takes about 72 MB for the decoded pixels alone. Micrograph shrinks while it decodes, and holds only a few rows at a time where the format allows it.
+Most tools decode a whole image, then shrink it. They hold the photo in memory more than once, and a 20-megapixel image takes about 60 MB for the decoded pixels alone. Micrograph shrinks while it decodes, and holds only a few rows at a time where the format allows it.
 
 <div class="decode-slot"></div>
 
 It is written in [Blood](https://blood-lang.org) and compiled to native code and to WebAssembly. On most Linux servers the [Node image server](/docs/server-node/) runs the native build. See [how it compares](/compare) with other libraries.
 
-## How each format is decoded
+## Decoding each format
 
 - **Baseline JPEG** picks the smallest decode resolution that covers the target size (1/8, 1/4, 1/2 or full), shrinks with Lanczos3 as it decodes, and writes out again without converting to RGB. Detail too fine for the result is skipped.
 - **Progressive JPEG** arrives as several passes over the whole image. Only the detail the result needs is kept between passes. When shrinking to a quarter or less, final passes that add almost nothing are skipped.
