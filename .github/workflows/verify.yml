@@ -1,35 +1,169 @@
 name: Verify Micrograph
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
 permissions:
   contents: read
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.diff.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - id: diff
+        run: node .github/ci/plan.mjs | tee -a "$GITHUB_OUTPUT"
+      - run: node --test test/ci.test.mjs
   verify:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.plan).files[0] != null }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        node: [24, 26]
+        node: ${{ fromJSON(needs.plan.outputs.plan).nodes }}
+    env:
+      TEST_FILES: ${{ matrix.node == 24 && toJSON(fromJSON(needs.plan.outputs.plan).files) || toJSON(fromJSON(needs.plan.outputs.plan).second) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
-      - run: npm install
-      - run: npm run verify
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            packages/*/package.json
+            site/package-lock.json
+      - run: npm install --no-audit --no-fund
+      - run: node .github/ci/tests.mjs
+      - if: matrix.node == 24 && fromJSON(needs.plan.outputs.plan).types
+        run: npm run test:types && node scripts/check-packages.mjs
+  site:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.plan).site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            packages/*/package.json
+            site/package-lock.json
+      - run: npm install --no-audit --no-fund
+      - run: node worker/prepare.mjs && node scripts/check-demo.mjs
+      - run: node .github/ci/tests.mjs
+        env:
+          TEST_FILES: ${{ toJSON(fromJSON(needs.plan.outputs.plan).siteFiles) }}
   blood:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.plan).blood
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install the workspace compiler
-        run: |
-          version=$(node native/check-blood.mjs --version)
-          archive="blood-$version-linux-x86_64.tar.gz"
-          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v$version/$archive" -o "$RUNNER_TEMP/$archive"
-          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $RUNNER_TEMP/$archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: ./.github/ci/blood
       - run: npm run check:blood -- --tracked
       - run: blood check && blood lint --dead && blood test
       - run: cd packages/moderation/engine && blood check && blood test
       - run: sh server-blood/build.sh
       - run: cd out/server-blood && blood test --frozen
+  artifacts:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.plan).rebuild
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            packages/*/package.json
+            site/package-lock.json
+      - run: npm install --no-audit --no-fund
+      - uses: ./.github/ci/blood
+      - name: Check the shipped engines against a clean build
+        run: |
+          cp micrograph.wasm "$RUNNER_TEMP/shipped.wasm"
+          npm run build
+          node .github/ci/artifacts.mjs "$RUNNER_TEMP/shipped.wasm"
+  install:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.plan).install
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(fromJSON(needs.plan.outputs.plan).full && '["ubuntu-latest","ubuntu-24.04-arm","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            packages/*/package.json
+            site/package-lock.json
+      - shell: bash
+        run: bash .github/ci/install.sh
+  runtimes:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.plan).runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: .github/ci/package-lock.json
+      - run: npm ci --prefix .github/ci --no-audit --no-fund
+      - name: Compare Workers and browser thumbnails with Node
+        env:
+          BROWSERS: ${{ fromJSON(needs.plan.outputs.plan).full && 'chromium firefox webkit' || 'chromium' }}
+        run: |
+          .github/ci/node_modules/.bin/playwright install --with-deps --only-shell $BROWSERS
+          node .github/ci/runtime.mjs $BROWSERS
+  performance:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            packages/*/package.json
+            site/package-lock.json
+      - run: npm install --no-audit --no-fund
+      - uses: ./.github/ci/blood
+      - name: Compare with the previous engine revision on the same runner
+        run: |
+          base=$(git log -1 --skip=1 --format=%H -- micrograph.wasm)
+          npm run quick -- "$base"
+          node bench/pool.mjs micrograph 5

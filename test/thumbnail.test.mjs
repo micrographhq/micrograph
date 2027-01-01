@@ -6,7 +6,6 @@ import { constants, crc32, deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { cropPoint, load } from '../micrograph.mjs';
 import { chunk, png } from './png.mjs';
-import { readBody } from '../packages/cloudflare/body.mjs';
 import { readOptions } from '../responsive/address.mjs';
 
 const engine = await load(readFileSync('micrograph.wasm'));
@@ -270,34 +269,6 @@ test('release input if output allocation fails', async t => {
   const instance = await load();
   assert.throws(() => instance.thumbnail(wide), /out of memory/);
   assert.deepEqual(freed, [[16, wide.length]]);
-});
-
-test('accept the exact body limit and cancel an oversized stream', async () => {
-  let cancelled = false;
-  const stream = close => new ReadableStream({
-    start(controller) {
-      controller.enqueue(Uint8Array.of(1, 2));
-      controller.enqueue(Uint8Array.of(3));
-      if (close) controller.close();
-    },
-    cancel() { cancelled = true; },
-  });
-  assert.deepEqual(await readBody(stream(true), 3), Uint8Array.of(1, 2, 3));
-  assert.equal(await readBody(stream(false), 2), null);
-  assert.ok(cancelled);
-});
-
-test('read the same body whatever length was promised', async () => {
-  const stream = () => new ReadableStream({
-    start(controller) {
-      for (const part of [[1, 2], [3], [4, 5, 6]]) controller.enqueue(Uint8Array.from(part));
-      controller.close();
-    },
-  });
-  for (const expected of [undefined, 0, 1, 2, 3, 6, 9, NaN, -1, 1.5, 1e9]) {
-    assert.deepEqual([...await readBody(stream(), 10, expected)], [1, 2, 3, 4, 5, 6]);
-  }
-  assert.equal(await readBody(stream(), 5, 5), null);
 });
 
 const webp = name => readFileSync(`test/fixtures/${name}.webp`);

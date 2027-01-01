@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { createMicrograph } from '@micrograph/core/responsive';
 import { load } from '@micrograph/core';
+import { readBody } from '../body.mjs';
 import { createImages } from '../images.mjs';
 import { readOptions } from '@micrograph/core/internal/address';
 import { createResizer } from '../resizer.mjs';
@@ -495,4 +496,32 @@ test('a removed original stays missing after purge and other photos are untouche
   cached.clear();
   assert.equal((await get(other)).status, 200);
   await assert.rejects(worker.purge('cover.jpg', { ...env, STATE: env.IMAGES }), /dedicated/);
+});
+
+test('accept the exact body limit and cancel an oversized stream', async () => {
+  let cancelled = false;
+  const stream = close => new ReadableStream({
+    start(controller) {
+      controller.enqueue(Uint8Array.of(1, 2));
+      controller.enqueue(Uint8Array.of(3));
+      if (close) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  assert.deepEqual(await readBody(stream(true), 3), Uint8Array.of(1, 2, 3));
+  assert.equal(await readBody(stream(false), 2), null);
+  assert.ok(cancelled);
+});
+
+test('read the same body whatever length was promised', async () => {
+  const stream = () => new ReadableStream({
+    start(controller) {
+      for (const part of [[1, 2], [3], [4, 5, 6]]) controller.enqueue(Uint8Array.from(part));
+      controller.close();
+    },
+  });
+  for (const expected of [undefined, 0, 1, 2, 3, 6, 9, NaN, -1, 1.5, 1e9]) {
+    assert.deepEqual([...await readBody(stream(), 10, expected)], [1, 2, 3, 4, 5, 6]);
+  }
+  assert.equal(await readBody(stream(), 5, 5), null);
 });

@@ -67,6 +67,8 @@
   "scripts": {
     "prepublishOnly": "npm run verify",
     "test": "node --test test/*.test.mjs packages/*/test/*.test.mjs",
+    "test:fast": "node .github/ci/tests.mjs --fast",
+    "test:changed": "node .github/ci/tests.mjs --changed",
     "test:types": "tsc -p packages",
     "check:blood": "node native/check-blood.mjs --compiler",
     "build": "node native/check-blood.mjs --compiler && blood build thumb --emit cdylib --target wasm32-unknown-unknown --opt s --lto full -o micrograph.wasm && wasm-opt -O3 --one-caller-inline-max-function-size=0 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals micrograph.wasm -o micrograph.wasm",

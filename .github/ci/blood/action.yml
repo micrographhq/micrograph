@@ -1,0 +1,20 @@
+name: Install pinned Blood
+description: Cache only the verified release archive, never compiled project state
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/blood.tar.gz
+        key: blood-linux-x64-${{ hashFiles('workspace.blood', '.github/ci/blood/action.yml') }}
+    - shell: bash
+      run: |
+        version=$(node native/check-blood.mjs --version)
+        archive="$RUNNER_TEMP/blood.tar.gz"
+        if [[ ! -f "$archive" ]]; then
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" -o "$archive"
+        fi
+        echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $archive" | sha256sum -c -
+        mkdir "$RUNNER_TEMP/blood"
+        tar xzf "$archive" -C "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"

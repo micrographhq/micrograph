@@ -31,16 +31,18 @@ if (command === 'pack') {
 if (command === 'publish') {
   const id = basename(args[0], '.tgz').replace('+', '/');
   const dryRun = args.includes('--dry-run');
+  const tag = args.indexOf('--tag');
+  if (id.includes('/moderation@') ? tag < 0 || args[tag + 1] !== 'alpha' : tag >= 0) process.exit(1);
   if (id === (dryRun ? state.refused : state.failing)) process.exit(1);
   if (!dryRun) state.published.push(id);
   save();
 }
 `;
 
-const dirs = ['.', ...['vite', 'react', 'vue', 'cloudflare', 'server-node'].map(name => 'packages/' + name)];
-const all = dirs.map(dir => `@micrograph/${dir === '.' ? 'core' : dir.slice(9)}@1.0.0`);
-const old = all.slice(0, -2);
-const [cloudflare, server] = all.slice(-2);
+const dirs = ['.', ...['vite', 'react', 'vue', 'cloudflare', 'server-node', 'moderation'].map(name => 'packages/' + name)];
+const all = dirs.map(dir => `@micrograph/${dir === '.' ? 'core' : dir.slice(9)}@${dir === 'packages/moderation' ? '0.1.0-alpha.0' : '1.0.0'}`);
+const old = all.slice(0, -3);
+const [cloudflare, server, moderation] = all.slice(-3);
 
 function checkout(t, state) {
   const root = mkdtempSync(join(tmpdir(), 'release-test-'));
@@ -121,9 +123,9 @@ test('a release that stopped partway says what is left and can be run again', { 
   const { release, read, set } = checkout(t, { published: old, failing: server });
   const { status, stderr } = release();
   assert.equal(status, 1);
-  assert.match(stderr, /pnpm release server-node$/m);
+  assert.match(stderr, /pnpm release server-node moderation$/m);
   assert.deepEqual(read().published, [...old, cloudflare]);
   set({ failing: null });
   assert.equal(release().status, 0);
-  assert.deepEqual(read().published, [...old, cloudflare, server]);
+  assert.deepEqual(read().published, [...old, cloudflare, server, moderation]);
 });

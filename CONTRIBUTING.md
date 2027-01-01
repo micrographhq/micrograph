@@ -46,6 +46,25 @@ node server-blood/check.mjs
 Rebuild the three Wasm files with `npm run build`, `npm run build:cells` and
 `npm --prefix packages/moderation run build`. See [the upstream notes](engine/UPSTREAM.md) for compiler upgrades.
 
+### Choosing tests
+
+| Command | When to use it |
+| --- | --- |
+| `npm run test:fast` | Check the Node pool, fixture decoding, GIF handling, responsive URLs, edge requests, compiler pins and CI selection. No site build or compiler needed. |
+| `npm run test:changed` | Run Node suites affected by tracked and untracked changes since the merge base with `origin/main`. Pass a different base with `-- <ref>`. Builds site assets when needed. |
+| `npm run verify` | Check all packages, generated site, types and tests before releasing. |
+
+The PR workflow reads the complete merge diff. It combines the rules in
+[`.github/ci/plan.mjs`](.github/ci/plan.mjs). Keep these rules and `test/ci.test.mjs` in sync when adding dependencies.
+Unknown paths and shared engine changes run the broad checks. The slow orientation, quality and variant sweeps
+run on Node 24 for those PRs. Node 26 repeats the Node-specific integration suites. The site builds once. The orientation reference uses its generated module, so it runs in that job when selected.
+The local changed command covers Node tests only. CI also checks packed installations, browser and Workers
+execution, and representative output parity with a fresh engine build when relevant.
+
+Main, version tags and manual runs repeat the non-site suites on both Node versions and add ARM64, Firefox
+and WebKit. Scheduled and manual runs also compare the 50-photo corpus against the previous Wasm revision and
+exercise the worker pool. No CI job publishes packages.
+
 Run `npm test` with Node 24+ to exercise the committed Wasm, the bundled fixtures and every package in `packages/`.
 `npm run verify` is the full check. It also builds the static assets, checks types and the demo scripts, and does a dry run
 of npm packaging with a smoke test of the JavaScript and Wasm pair. It takes about a minute. Rebuild the
