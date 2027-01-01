@@ -98,6 +98,10 @@ A result is kept for a day, by browsers and by Cloudflare. An address with a ver
 show a replaced image at once, upload it first and then change its version. Originals are kept for a day as well, so another
 size of the same image does not read the bucket again.
 
+For example, `resizer({ browserTtl: 60, edgeTtl: 600, originalTtl: 120 })` lets browsers reuse a result for a minute,
+Cloudflare reuse it for ten minutes and different sizes share an original for two minutes. These lifetimes can add up.
+Change the version when replacing an image. Timed and managed links still send `private, no-store`.
+
 ## Settings
 
 ```js
@@ -125,7 +129,9 @@ export default resizer({
 | `limiter` | Name of a rate limit's binding. Default `IMAGE_LIMITER`, used if it exists |
 | `path` | Where addresses start. Default `/img` |
 | `host` | Your domain. Addresses on workers.dev then redirect to it |
-| `maxAge` | Seconds to keep a result without a version. Default one day. 0 keeps nothing |
+| `browserTtl` | Browser lifetime in seconds for all public results, defaulting to one day or one year for versioned URLs. 0 sends no-store |
+| `edgeTtl` | Cloudflare lifetime in seconds for all resized results, defaulting to one day or one year for versioned URLs. 0 bypasses the result cache |
+| `originalTtl` | Cloudflare lifetime in seconds for originals. Defaults to one day. 0 reads storage on each resize |
 | `entrypoint` | Name of the export that makes results, to share them between Cloudflare's locations |
 
 ### Share results between locations

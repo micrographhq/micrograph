@@ -16,8 +16,12 @@ export type ResizerOptions = {
   path?: string;
   /** Your custom domain. When set, image addresses on workers.dev redirect to it, because results are not cached on workers.dev. */
   host?: string;
-  /** Seconds that browsers and Cloudflare keep a result. Default one day. Addresses with a version, such as &v=2, are kept for a year, unless this is 0. */
-  maxAge?: number;
+  /** Browser seconds, defaulting to one day or one year for versioned URLs. Zero disables browser caching. */
+  browserTtl?: number;
+  /** Edge seconds for resized images, defaulting to one day or one year for versioned URLs. Zero disables result caching at the edge. */
+  edgeTtl?: number;
+  /** Edge seconds for originals. Defaults to one day. Zero skips the original cache. */
+  originalTtl?: number;
   /**
    * The only sizes to make, in device pixels from 16 to 2000. Others are rounded up to the next one, or down to the largest.
    * The height of a crop follows its width. Default any size.

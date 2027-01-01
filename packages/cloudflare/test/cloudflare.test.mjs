@@ -280,15 +280,15 @@ test('an entrypoint shares results through the cache in front of it', async () =
 test('originals are read once per version, without making results last longer', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 });
   const reads = [];
-  const { get } = deploy({ maxAge: 100 }, { IMAGES: { get: async name => { reads.push(name); return { size: files[name].length, body: new Blob([files[name]]).stream() }; } } });
+  const { get } = deploy({}, { IMAGES: { get: async name => { reads.push(name); return { size: files[name].length, body: new Blob([files[name]]).stream() }; } } });
   const age = response => response.headers.get('cache-control');
   const first = await get('/img/cover.jpg?width=80');
   assert.equal(first.headers.get('x-original-cache'), 'MISS');
-  assert.equal(age(first), 'public, max-age=100');
+  assert.equal(age(first), 'public, max-age=86400');
   t.mock.timers.setTime(60_000);
   const second = await get('/img/cover.jpg?width=90');
   assert.equal(second.headers.get('x-original-cache'), 'HIT');
-  assert.equal(age(second), 'public, max-age=40');
+  assert.equal(age(second), 'public, max-age=86340');
   assert.equal(reads.length, 1);
   assert.equal((await get('/img/cover.jpg?width=90&v=2')).headers.get('x-original-cache'), 'MISS');
   assert.equal(reads.length, 2);
@@ -347,8 +347,9 @@ test('S3 uses signed GETs, the same image addresses and cache, and Worker creden
   assert.equal((await deploy({ s3 }, { ...bindings, AWS_REGION: undefined }).get('/img/a.jpg')).status, 500);
 });
 
-test('maxAge 0 bypasses the caches including versioned addresses', async () => {
-  const { get, resizes, cached } = deploy({ maxAge: 0 });
+test('zero TTLs bypass the caches including versioned addresses', async () => {
+  assert.throws(() => deploy({ maxAge: 0 }), /Replace maxAge/);
+  const { get, resizes, cached } = deploy({ browserTtl: 0, edgeTtl: 0, originalTtl: 0 });
   for (let i = 0; i < 2; i++) assert.equal((await get('/img/cover.jpg?width=80&v=1')).headers.get('cache-control'), 'no-store');
   assert.equal(resizes.length, 2);
   assert.equal(cached.size, 0);
@@ -524,4 +525,19 @@ test('read the same body whatever length was promised', async () => {
     assert.deepEqual([...await readBody(stream(), 10, expected)], [1, 2, 3, 4, 5, 6]);
   }
   assert.equal(await readBody(stream(), 5, 5), null);
+});
+
+test('browser, edge and original lifetimes are independent', async () => {
+  const url = '/img/cover.jpg?width=80&v=2';
+  const { get, cached, resizes } = deploy({ browserTtl: 0, edgeTtl: 600, originalTtl: 30 });
+  for (let i = 0; i < 2; i++) assert.equal((await get(url)).headers.get('cache-control'), 'no-store');
+  assert.equal(resizes.length, 1);
+  assert.deepEqual([...cached.values()].map(r => r.headers.get('cache-control')).sort(),
+    ['public, max-age=30', 'public, max-age=600, immutable']);
+  const uncached = deploy({ browserTtl: 10, edgeTtl: 0, originalTtl: 0 });
+  assert.equal((await uncached.get(url)).headers.get('cache-control'), 'public, max-age=10, immutable');
+  assert.equal(uncached.cached.size, 0);
+  for (const key of ['browserTtl', 'edgeTtl', 'originalTtl']) {
+    assert.throws(() => deploy({ [key]: -1 }), RangeError);
+  }
 });
