@@ -405,6 +405,26 @@ pub fn c_make(bytes: [u8], numbers: [f64], mut lengths: [u32], mut out: [u8]) ->
     }
 }
 
+/// Worker-only single JPEG output. saved belongs to this exact immutable source.
+@export("thumb_saved")
+pub fn c_saved(bytes: [u8], numbers: [f64], mut lengths: [u32], mut out: [u8], mut saved: [u8]) -> i32 {
+    let .Some(requests) = read_requests(numbers) else { return -1 }
+    if requests.len() != 1 || lengths.len() != 1 || requests[0].smart { return -1 }
+    let result: Result<Vec<Vec<u8>>, image.Error> = try {
+        let .Some(m) = prepare(bytes, move requests)? else { fail image.Error.Unsupported }
+        let made = slots(m)
+        let segments = colour_segments(bytes)
+        let whole = join_segments(segments)
+        let profile = image.jpeg.Profile { segments: move segments, whole: move whole }
+        if !image.jpeg.thumbnails_saved(bytes, CAPS, m.orders, profile, mut made, mut saved)? { general(bytes, m.orders, profile, mut made)? }
+        .Ok(complete(m, move made))
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(files) => write_out(files, mut lengths, mut out),
+        .Err(e) => error_code(e),
+    }
+}
+
 /// A PNG on its way in.
 priv struct Reading {
     making: Making,

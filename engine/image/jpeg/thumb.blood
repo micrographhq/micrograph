@@ -1319,6 +1319,14 @@ priv fn plain_ycc(frame: view Frame, channels: u8) -> bool {
 /// that need the general decoder. Kept apart from its caller, because WebAssembly engines compile smaller functions better.
 @inline(never)
 pub fn thumbnails(data: [u8], caps: image.Caps, orders: [Order], profile: view Profile, mut made: Made) -> bool fails { image.Error } {
+    let empty = [0u8; 1]
+    thumbnails_saved(data, caps, orders, profile, mut made, mut empty)?
+}
+
+/// The caller owns this scratch space and clears its header whenever the source changes.
+/// Retain only complete, reduced progressive JPEG planes. Filtering and encoding still
+/// run for each new output. The block size and refinement policy must both match.
+pub fn thumbnails_saved(data: [u8], caps: image.Caps, orders: [Order], profile: view Profile, mut made: Made, mut saved: [u8]) -> bool fails { image.Error } {
     let (header, frame) = read_frame(data, caps)?
     if !plain_ycc(frame, header.channels) { return false }
     let meta = frame.meta
@@ -1326,8 +1334,52 @@ pub fn thumbnails(data: [u8], caps: image.Caps, orders: [Order], profile: view P
     layout_components(meta, mut frame.components)
     let sets = [output_planes(meta, frame.components, order) for order in orders]
     if meta.progressive {
-        let decoded = read_coefficients(data, mut frame, caps, sets)?
-        for i in 0..sets.len() { render_coefficients(frame, decoded, i, mut sets[i]) }
+        if saved.len() > 8 { saved[7] = 0 }
+        let keep = saved.len() > 8 && frame.components.len() <= 3 && sets.len() == 1 && !orders[0].fit.open
+        let hit = keep
+        if keep {
+            let bytes: u64 = 8
+            for i in 0..sets[0].len() {
+                let p = sets[0][i]
+                bytes += p.stride * p.in_h
+                if p.cols.from != 0 || p.cols.to != p.in_w || p.rows.from != 0 || p.rows.to != p.in_h { keep = false }
+                if saved[2*i] != p.n.to_u8() || saved[2*i+1] != coarse_error(p, i).to_u8() { hit = false }
+            }
+            if bytes > saved.len() { keep = false }
+        }
+        if keep && hit {
+            saved[7] = 1
+            let at: u64 = 8
+            for p in mut sets[0] {
+                let rows = p.in_h
+                let end = at + p.stride * rows
+                push_rows(mut p, saved[at..end], rows)
+                at = end
+            }
+        } else {
+            let decoded = read_coefficients(data, mut frame, caps, sets)?
+            if keep {
+                for p in mut sets[0] { p.kept = Vec.filled<u8>(p.stride * p.in_h, 0) }
+            }
+            for i in 0..sets.len() { render_coefficients(frame, decoded, i, mut sets[i]) }
+            if keep {
+                let at: u64 = 8
+                for i in 0..sets[0].len() {
+                    let p = sets[0][i]
+                    saved[2*i] = p.n.to_u8()
+                    saved[2*i+1] = coarse_error(p, i).to_u8()
+                    let end = at + p.kept.len()
+                    let _ = std.slice.copy_bytes(mut saved[at..end], p.kept.view_of())
+                    at = end
+                }
+                for p in mut sets[0] {
+                    let rows = std.mem.take(mut p.kept)
+                    let count = p.in_h
+                    p.next_in = 0
+                    push_rows(mut p, rows, count)
+                }
+            }
+        }
     } else {
         let scan = first_scan(data, mut frame, caps)?
         if scan.components.len() != frame.components.len() { return false }

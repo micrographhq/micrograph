@@ -92,6 +92,7 @@ priv fn correct(data: [u8], p: u64, known: u64, band: view Band, mut low: [i16],
 /// Later passes over a band. `at` is the first block, and the scan wraps after `cols` of `stride`.
 /// Returns the bit after the last one used.
 @overflow(wrap)
+@inline(never)
 priv fn refine_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64, cols: u64, stride: u64,
     table: view SymbolTable, band: view Band, mut low: [i16], mut nonzero: [u64]) -> u64 fails { image.Error } {
     let p = from
@@ -177,8 +178,69 @@ priv fn refine_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, cou
     p
 }
 
+/// Pack short first-pass AC codes with the value and total bit count.
+@overflow(wrap)
+priv fn ac_prefix(table: view SymbolTable, al: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(2048, 0)
+    for i in 0..2048u64 {
+        let code = table.one[i].to_u32()
+        let length = (code & 31).to_u64()
+        let size = ((code >> 8) & 15).to_u64()
+        if code == 0 || length + size > 11 { continue }
+        if size == 0 {
+            if code >> 8 == 0 { out[i] = length.to_u32() | 16 }
+        } else {
+            let v = take_value(i << (53 + length), size) << al.to_i32()
+            out[i] = (length + size).to_u32() | ((code >> 12) << 8) | (v.to_u32() << 16)
+        }
+    }
+    move out
+}
+
+/// First scan of a small progressive luma block. Resolve as many complete
+/// codes as fit the prefix. Bits 0..3 count the bits consumed, 4..7 give
+/// the next zigzag position and 8..15 count subsequent empty blocks.
+@overflow(wrap)
+priv fn band_prefix(table: view SymbolTable, band: view Band) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(4096, 0)
+    for i in 0..out.len() {
+        let win = i << 52
+        let used: u64 = 0
+        let packed: u64 = 0
+        let k: u64 = 1
+        while k <= 5 {
+            let code = table.one[win >> 53].to_u64()
+            let length = code & 31
+            let size = (code >> 8) & 15
+            let run = code >> 12
+            if code == 0 || used + length + size > 12 { break }
+            win = win << length
+            if size == 0 {
+                if run > 7 || used + length + run > 12 { break }
+                let following = (1u64 << run) + ((win >> 1) >> (63 - run)) - 1
+                packed |= following << 8
+                used += length + run
+                k = 6
+                break
+            }
+            if k + run > 5 { break }
+            k += run
+            if band.need & (1u64 << k) != 0 {
+                let v = (take_value(win, size) << band.al.to_i32()).to_u16()
+                packed |= v.to_u64() << (16 * band.slots[k].to_u64())
+            }
+            used += length + size
+            win = win << size
+            k += 1
+        }
+        out[i] = packed | (k << 4) | used
+    }
+    move out
+}
+
 /// The first pass over a band.
 @overflow(wrap)
+@inline(never)
 priv fn first_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64, cols: u64, stride: u64,
     table: view SymbolTable, band: view Band, mut low: [i16], mut nonzero: [u64]) -> u64 fails { image.Error } {
     let p = from
@@ -186,6 +248,9 @@ priv fn first_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, coun
     let mx = first % cols
     let row = first / cols * stride
     let track = nonzero.len() != 0
+    let fast: Vec<u32> = if count >= 8192 { ac_prefix(table, band.al) } else { [] }
+    let prefix = !track && !band.cropped && band.side == 2 && band.ss == 1 && band.se == 5 && count >= 65536
+    let packed: Vec<u64> = if prefix { band_prefix(table, band) } else { [] }
     for _ in 0..count {
         if p >= bits.limit { p = bits.refill(data, p) }
         let piece = bits.view()
@@ -195,8 +260,33 @@ priv fn first_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, coun
         if run_left > 0 { run_left -= 1; continue }
         let fresh: u64 = 0
         let k = band.ss
+        if prefix {
+            let entry = packed[window(piece, p) >> 52]
+            p += entry & 15
+            k = ((entry >> 4) & 15).to_u32()
+            run_left = (entry >> 8) & 255
+            low[block * 4 + 1] = (entry >> 16).to_i16()
+            low[block * 4 + 2] = (entry >> 32).to_i16()
+            low[block * 4 + 3] = (entry >> 48).to_i16()
+        }
         while k <= band.se {
             let win = window(piece, p)
+            if fast.len() > 0 {
+                let entry = fast[win >> 53]
+                if entry != 0 {
+                    p += (entry & 15).to_u64()
+                    if entry & 16 != 0 { break }
+                    k += (entry >> 8) & 15
+                    if k > band.se { fail image.Error.Malformed }
+                    let here = 1u64 << k.to_u64()
+                    fresh |= here
+                    if here & band.need != 0 {
+                        low[coefficient_base(band, block, stride) + band.slots[k & 63].to_u64()] = (entry >> 16).to_i16()
+                    }
+                    k += 1
+                    continue
+                }
+            }
             let e = next_symbol(table, win)?
             let length = (e & 31).to_u64()
             let run = (e >> 12) & 15
@@ -224,6 +314,110 @@ priv fn first_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, coun
     p
 }
 
+/// Pack a complete short DC code and difference into one lookup.
+priv fn dc_prefix(table: view SymbolTable) -> Vec<i16> {
+    let out: Vec<i16> = Vec.filled(2048, 0)
+    for i in 0..2048u64 {
+        let code = table.one[i].to_u64()
+        let length = code & 31
+        let size = (code >> 8) & 15
+        if code == 0 || length + size > 11 { continue }
+        let diff = take_value(i << (53 + length), size)
+        out[i] = (diff * 16 + (length + size).to_i32()).to_i16()
+    }
+    move out
+}
+
+/// One DC difference, returning the updated predictor and bit offset.
+@inline(always)
+@overflow(wrap)
+priv fn dc_difference(piece: [u8], p: u64, table: view SymbolTable, fast: [i16], pred: i32) -> (i32, u64) fails { image.Error } {
+    let win = window(piece, p)
+    let value = fast[win >> 53].to_i32()
+    if value != 0 {
+        let bits = value & 15
+        return (pred + (value - bits) / 16, p + bits.to_u64())
+    }
+    let code = next_symbol(table, win)?
+    let length = (code & 31).to_u64()
+    let size = ((code >> 8) & 15).to_u64()
+    (pred + take_value(win << length, size), p + length + size)
+}
+
+/// A window holds at least 33 bits. Three short DC codes, including their
+/// magnitudes, therefore need only one load. Fall back on a longer code.
+@inline(always)
+@overflow(wrap)
+priv fn dc_triple(piece: [u8], p: u64, table: view SymbolTable, fast: [i16], pred: i32) -> (i32, i32, i32, u64) fails { image.Error } {
+    let win = window(piece, p)
+    let a = fast[win >> 53].to_i32()
+    let ab = a & 15
+    let b = fast[(win << ab.to_u64()) >> 53].to_i32()
+    let bb = b & 15
+    let c = fast[(win << (ab + bb).to_u64()) >> 53].to_i32()
+    let cb = c & 15
+    if a != 0 && b != 0 && c != 0 {
+        let x = pred + (a - ab) / 16
+        let y = x + (b - bb) / 16
+        let z = y + (c - cb) / 16
+        return (x, y, z, p + (ab + bb + cb).to_u64())
+    }
+    let (x0, p0) = dc_difference(piece, p, table, fast, pred)?
+    let (x1, p1) = dc_difference(piece, p0, table, fast, x0)?
+    let (x2, p2) = dc_difference(piece, p1, table, fast, x1)?
+    (x0, x1, x2, p2)
+}
+
+/// Interleaved 4:2:0 with dense storage. Each MCU has a 2x2 square of
+/// luma blocks followed by one block per chroma channel.
+@inline(never)
+@overflow(wrap)
+priv fn dc_420(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64, cols: u64,
+    al: i32, refine: bool, tables: [SymbolTable], bands: [Band], mut sparse: Vec<SparseComponent>) -> u64 fails { image.Error } {
+    let p = from
+    let fast: Vec<Vec<i16>> = []
+    if !refine { for table in tables { fast.push(dc_prefix(table)) } }
+    let y: i32 = 0
+    let u: i32 = 0
+    let v: i32 = 0
+    let ys = bands[0].size
+    let us = bands[1].size
+    let vs = bands[2].size
+    let row = cols * 2 * ys
+    let x = first % cols
+    let a = (first / cols * row + x * ys) * 2
+    for m in first..first + count {
+        if p >= bits.limit { p = bits.refill(data, p) }
+        let piece = bits.view()
+        if refine {
+            let mask = (window(piece, p) >> 58).to_i32()
+            p += 6
+            sparse[0].low[a] |= ((mask >> 5) << al).to_i16()
+            sparse[0].low[a + ys] |= (((mask >> 4) & 1) << al).to_i16()
+            sparse[0].low[a + row] |= (((mask >> 3) & 1) << al).to_i16()
+            sparse[0].low[a + row + ys] |= (((mask >> 2) & 1) << al).to_i16()
+            sparse[1].low[m * us] |= (((mask >> 1) & 1) << al).to_i16()
+            sparse[2].low[m * vs] |= ((mask & 1) << al).to_i16()
+        } else {
+            let (y0, y1, y2, p2) = dc_triple(piece, p, tables[0], fast[0], y)?
+            let (y3, p3) = dc_difference(piece, p2, tables[0], fast[0], y2)?
+            let (u0, p4) = dc_difference(piece, p3, tables[1], fast[1], u)?
+            let (v0, p5) = dc_difference(piece, p4, tables[2], fast[2], v)?
+            y = y3; u = u0; v = v0; p = p5
+            sparse[0].low[a] = (y0 << al).to_i16()
+            sparse[0].low[a + ys] = (y1 << al).to_i16()
+            sparse[0].low[a + row] = (y2 << al).to_i16()
+            sparse[0].low[a + row + ys] = (y3 << al).to_i16()
+            sparse[1].low[m * us] = (u << al).to_i16()
+            sparse[2].low[m * vs] = (v << al).to_i16()
+        }
+        a += 2 * ys
+        x += 1
+        if x == cols { x = 0; a += row }
+    }
+    p
+}
+
 /// DC values or one more bit of them, for one or more components.
 @overflow(wrap)
 priv fn dc_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: u64, cols: u64, plan: view ScanPlan,
@@ -235,6 +429,14 @@ priv fn dc_blocks(data: [u8], mut bits: ScanBits, from: u64, first: u64, count: 
     let al = plan.scan.al.to_i32()
     let refine = plan.scan.ah != 0
     let single = plan.scan.components.len() == 1
+    if (refine || count >= 4096) && components.len() == 3 && plan.scan.components.len() == 3 &&
+        plan.scan.components[0].index == 0 && plan.scan.components[1].index == 1 && plan.scan.components[2].index == 2 &&
+        components[0].h == 2 && components[0].v == 2 && components[1].h == 1 && components[1].v == 1 &&
+        components[2].h == 1 && components[2].v == 1 && components[0].alloc_x.to_u64() == 2 * cols &&
+        components[1].alloc_x.to_u64() == cols && components[2].alloc_x.to_u64() == cols &&
+        !bands[0].cropped && !bands[1].cropped && !bands[2].cropped {
+        return dc_420(data, mut bits, from, first, count, cols, al, refine, tables, bands, mut sparse)?
+    }
     for _ in 0..count {
         if p >= bits.limit { p = bits.refill(data, p) }
         let piece = bits.view()
@@ -446,6 +648,26 @@ priv fn read_coefficients(data: [u8], mut frame: Frame, caps: image.Caps, sets: 
     Coefficients { bands: move bands, plans: move plans, read: move read, alone: move alone, sparse: move sparse }
 }
 
+/// Inverse transform two adjacent 2x2 blocks at once. The source has
+/// four signed coefficients per block, with DC in the first lane.
+@inline(always)
+@overflow(wrap)
+priv fn pair2(low: [i16], base: u64, q: simd<i32, 8>, lift: simd<i32, 8>, mut out: [u8], at: u64, stride: u64) {
+    let x = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(low, base))
+    let sign = (x >> lanes8(31)) - ((lanes8(0) - x) >> lanes8(31))
+    let v = (x * q + sign * lift).to_array()
+    let even = std.simd.i32x4.from_array([v[0], v[2], v[4], v[6]])
+    let odd = std.simd.i32x4.from_array([v[1], v[3], v[5], v[7]])
+    let a = (even + odd).to_array()
+    let b = (even - odd).to_array()
+    let upper = std.simd.i32x4.from_array([a[0], b[0], a[2], b[2]]) + lanes(1028)
+    let lower = std.simd.i32x4.from_array([a[1], b[1], a[3], b[3]])
+    let top = image.clip4((upper + lower) >> lanes(3)).to_array()
+    let bottom = image.clip4((upper - lower) >> lanes(3)).to_array()
+    std.bytes.store_u32_le_slice(mut out, at, (top[0] | (top[1] << 8) | (top[2] << 16) | (top[3] << 24)).to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + stride, (bottom[0] | (bottom[1] << 8) | (bottom[2] << 16) | (bottom[3] << 24)).to_u32())
+}
+
 /// Fills the planes of set `which`, exactly as if they had been decoded alone.
 @overflow(wrap)
 priv fn render_coefficients(frame: view Frame, decoded: view Coefficients, which: u64, mut planes: Vec<Plane>) {
@@ -478,10 +700,20 @@ priv fn render_coefficients(frame: view Frame, decoded: view Coefficients, which
                 lift[slot] = (((1i32 << skipped[slot]) - 1) * quant[slot]) >> 1
             }
         }
+        let q2 = std.simd.i32x8.from_array([quant[0], quant[1], quant[2], quant[3], quant[0], quant[1], quant[2], quant[3]])
+        let lift2 = std.simd.i32x8.from_array([0, lift[1], lift[2], lift[3], 0, lift[1], lift[2], lift[3]])
         for by in 0..c.alloc_y.to_u64() {
             let dst = stripe.view_of_mut()
             let row_used = holds(rows, by)
-            for bx in 0..across {
+            let start: u64 = 0
+            if row_used && n == 2 && side == 2 && !bands[i].cropped {
+                start = cols.from
+                while start + 2 <= cols.to {
+                    pair2(low, (by * across + start) * 4, q2, lift2, mut dst, start * 2, stride)
+                    start += 2
+                }
+            }
+            for bx in start..across {
                 if !row_used || !holds(cols, bx) { continue }
                 let base = coefficient_base(bands[i], by * across + bx, across)
                 let from = low[base..base + n * n]
@@ -495,6 +727,16 @@ priv fn render_coefficients(frame: view Frame, decoded: view Coefficients, which
                         }
                     }
                     from = own[0..n * n]
+                }
+                if n == 2 && side == 2 {
+                    block[0] = from[0].to_i32() * quant[0]
+                    for k in 1..4u64 {
+                        let x = from[k].to_i32()
+                        let sign = ((-x).to_u32() >> 31).to_i32() - (x.to_u32() >> 31).to_i32()
+                        block[k] = x * quant[k] + sign * lift[k]
+                    }
+                    shrink2(block, mut dst, bx * 2, stride)
+                    continue
                 }
                 let j: u64 = 0
                 while j + 8 <= n * n {
