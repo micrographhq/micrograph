@@ -276,7 +276,7 @@ test('the package\'s image route takes its own path and binding names', async (t
   globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
   t.after(() => { delete globalThis.caches; });
   const asked = [];
-  const route = createImages(async () => ({ result: new Uint8Array([1]) }), { path: '/p/', bucket: 'MINE', maxAge: 60 });
+  const route = createImages(async () => ({ result: new Uint8Array([1]) }), { path: '/p/', bucket: 'MINE', browserTtl: 60, edgeTtl: 60, originalTtl: 60 });
   const get = (path, env, init) => route.fetch(new Request('https://me.workers.dev' + path, init), env, { waitUntil() {} });
   const env = { MINE: { get: async (name) => { asked.push(name); return { size: 1, body: new Response('x').body }; } } };
   const found = await get('/p/a.jpg', env);
