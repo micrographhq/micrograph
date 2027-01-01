@@ -129,10 +129,9 @@ export default resizer({
 | `limiter` | Name of a rate limit's binding. Default `IMAGE_LIMITER`, used if it exists |
 | `path` | Where addresses start. Default `/img` |
 | `host` | Your domain. Addresses on workers.dev then redirect to it |
-| `maxAge` | Default lifetime in seconds. One day for originals and unversioned results, one year for versioned results. 0 disables all layers unless overridden |
-| `browserTtl` | Browser lifetime in seconds for all public results, including versioned URLs. 0 sends no-store |
-| `edgeTtl` | Cloudflare lifetime in seconds for all resized results, including versioned URLs. 0 bypasses the result cache |
-| `originalTtl` | Cloudflare lifetime in seconds for originals. Defaults to maxAge. 0 reads storage on each resize |
+| `browserTtl` | Browser lifetime in seconds for all public results, defaulting to one day or one year for versioned URLs. 0 sends no-store |
+| `edgeTtl` | Cloudflare lifetime in seconds for all resized results, defaulting to one day or one year for versioned URLs. 0 bypasses the result cache |
+| `originalTtl` | Cloudflare lifetime in seconds for originals. Defaults to one day. 0 reads storage on each resize |
 | `entrypoint` | Name of the export that makes results, to share them between Cloudflare's locations |
 
 ### Share results between locations

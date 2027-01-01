@@ -3,13 +3,14 @@ import { invalidate, persistent, state } from './management.mjs';
 import { lifetime, linkAllowed, acceptsWebp, checkWidths, readOptions, validImageName, variantKey } from '@micrograph/core/internal/address';
 
 const MAX_BYTES = 25 * 1024 * 1024;
-const YEAR = 365 * 24 * 60 * 60;
+const DAY = 86400;
+const YEAR = 365 * DAY;
 const ORIGINAL = 'x-original-name'; // asks `cached` for an original, and never comes from a visitor
 const RESIZE_HEADERS = ['server-timing', 'x-original-cache', 'x-engine', 'x-wasm-mb']; // about one resize, so left out of cached results
 
 /**
  * GET /img/<name>?width=800&format=webp: an image from an R2 or S3 bucket, resized, for use as an <img> src.
- * It needs no key, because it can only read that bucket. A replaced image can take `maxAge` seconds to show, unless its
+ * It needs no key, because it can only read that bucket. A replaced image can stay cached unless its
  * addresses get a new version, as in &v=2. With `signingKeyBinding`, only addresses signed with it work.
  * Originals are cached too, so another size of the same image skips the bucket.
  * `cached` does the resizing. Export it from the Worker with caching on and name that export in `entrypoint`, and
@@ -21,24 +22,25 @@ export function createImages(resize, options = {}, source) {
     if (name in options) throw new TypeError(`${name} is not a setting here: use signingKeyBinding, the name of the Worker secret that holds the key`);
   }
   const {
-    bucket = 'IMAGES', s3, limiter = 'IMAGE_LIMITER', path = '/img', host, maxAge = 24 * 60 * 60,
-    browserTtl, edgeTtl, originalTtl = maxAge, widths: askedWidths, signingKeyBinding, entrypoint,
+    bucket = 'IMAGES', s3, limiter = 'IMAGE_LIMITER', path = '/img', host,
+    browserTtl, edgeTtl, originalTtl = DAY, widths: askedWidths, signingKeyBinding, entrypoint,
   } = options;
   if (signingKeyBinding !== undefined && !(typeof signingKeyBinding === 'string' && signingKeyBinding)) {
     throw new TypeError('signingKeyBinding must be the name of a Worker secret');
   }
-  for (const [name, value] of Object.entries({ maxAge, browserTtl, edgeTtl, originalTtl })) {
+  for (const [name, value] of Object.entries({ browserTtl, edgeTtl, originalTtl })) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
       throw new RangeError(`${name} must be a whole number of seconds from 0`);
     }
   }
-  const cacheResults = edgeTtl ?? maxAge;
+  if ('maxAge' in options) throw new TypeError('Replace maxAge with browserTtl, edgeTtl and originalTtl');
+  const cacheResults = edgeTtl !== 0;
   function policy(ttl, version, readAt) {
-    if (!(ttl ?? maxAge)) return 'no-store';
+    if (ttl === 0) return 'no-store';
     if (version) return `public, max-age=${ttl ?? YEAR}, immutable`;
-    // Legacy lifetimes count from the original read. Overrides apply per layer.
+    // Default lifetimes count from the original read. Overrides apply per layer.
     const age = Math.floor((Date.now() - readAt) / 1000);
-    return `public, max-age=${ttl ?? Math.max(0, maxAge - age)}`;
+    return `public, max-age=${ttl ?? Math.max(0, DAY - age)}`;
   }
   if (s3 !== undefined && options.bucket !== undefined) throw new TypeError('resizer needs either bucket or s3');
   if (s3 !== undefined && !source) throw new TypeError('s3 needs a storage source');
