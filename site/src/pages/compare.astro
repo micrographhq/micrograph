@@ -9,7 +9,7 @@ const jsonLd = {
   description: 'Across 50 camera JPEGs resized to 2048 px at matched perceptual quality, Micrograph native averaged 86 ms and 7.6 MiB of peak memory growth, compared with 476 ms and 63.2 MiB for Sharp with MozJPEG.',
   url: 'https://micrograph.dev/compare/',
   datePublished: '2026-12-27',
-  dateModified: '2026-12-29',
+  dateModified: '2027-01-01',
   inLanguage: 'en',
   isPartOf: { '@type': 'WebSite', name: 'Micrograph', url: 'https://micrograph.dev' },
 };
@@ -25,11 +25,16 @@ const jsonLd = {
   <p class="lead">Micrograph shrinks JPEGs as it decodes them. Across 50 camera photos resized to 2048 px on Linux at matched quality, native averages 86 ms and WebAssembly 120 ms (4× as fast as Sharp with MozJPEG). Powered by <a href="https://blood-lang.org">Blood</a>.</p>
   <p class="callout">Up to <strong>10.3× faster</strong> than Sharp on a 24 MP photo resized to 512 px.</p>
   <div class="charts" set:html={charts} />
-  <h2>How these benchmarks were measured</h2>
+  <h2>How we measured the Linux benchmarks</h2>
   <p>Sharp is the industry standard for general-purpose Node image processing; these charts only measure resizing. Recorded on 28 December 2026 on a 4-core Intel Xeon Linux server (2.8 GHz, Node 22, Sharp 0.35.6) across 50 camera JPEGs (6 to 24 MP from <a href="https://github.com/drewnoakes/metadata-extractor-images">metadata-extractor-images</a>, listed in <a href="/benchmark-corpus.json">the corpus manifest</a>), one thread per image with caches disabled. Single-photo tests use the 24 MP <a href="/examples/glasses.jpg">glasses demo JPEG</a>.</p>
   <p class="note">For matched-quality charts, each image was tuned offline within 0.25 points of Sharp at quality 80 using our <a href="https://github.com/micrographhq/micrograph/blob/main/bench/ssimulacra2.mjs">SSIMULACRA2 implementation</a>. Memory is average peak process RSS growth in fresh Node processes (for all 50 images in one process: 32 MiB native, 74 MiB Wasm, 254 MiB Sharp with MozJPEG, or 216 MiB with jemalloc).</p>
   <p class="note">The 5,000-image server test ran on 29 December 2026 on a 2.1 GHz Intel Xeon limited to 2 CPUs and 2 GB (crops of the 50 photos: 72% JPEG, 15% WebP, 12% PNG, 2% GIF at quality 80; Micrograph reads via <a href="/docs/batches">{'{ path }'}</a>). With jemalloc, Sharp’s peak memory drops to 242 MiB against 231 MiB for Wasm.</p>
   <p class="note">Micrograph’s engine is written in <a href="https://blood-lang.org">Blood</a>, which is pre-alpha. Expect the internals to evolve, while our JavaScript and package APIs stay as consistent as possible.</p>
+  <h2 id="cloudflare">Full JPEG decodes on Cloudflare Workers</h2>
+  <p class="callout">92.5 ms median · <strong>108.6 ms at p90</strong></p>
+  <p>On 1 January 2027, 176 of 240 requests to the Brisbane edge finished in under 100 ms. The times include the network round trip, resizing and the full download. Excluding the two cold starts, p90 still rounded to 108.6 ms.</p>
+  <p>At JPEG qualities 89 and 90, p90 was 107.4 ms across 120 requests, up from <a href="https://github.com/micrographhq/micrograph/blob/main/worker/diagnostics.md#full-decode-p90-on-the-brisbane-edge">84.1 ms in an earlier run</a>. At qualities 90 and 91, it was 112.7 ms. End-to-end latency varies with network conditions and Worker placement.</p>
+  <p class="note">We opened a new connection for each batch of 60 sequential requests. Each resize used the same 3.4 MB progressive JPEG at 940–1059 px on its longest side. The Worker could reuse the compressed original. A full-frame crop bypassed the decode cache, and every result was a cache miss. All outputs matched local WebAssembly byte for byte. <a href="https://github.com/micrographhq/micrograph/blob/main/worker/production-recheck.csv">View all 240 measurements</a>.</p>
   <script is:inline type="module" src="/timeline.js"></script>
 </Sheet>
 
