@@ -23,7 +23,7 @@ export function plan(paths, full = false) {
     if (/^server-blood\//.test(path)) { blood = true; continue; }
     if (/^packages\/moderation\//.test(path)) {
       add('moderation');
-      types = true;
+      types = install = site = true;
       if (path.includes('/engine/') || path.endsWith('.wasm') || path.endsWith('build.sh')) blood = true;
       if (path.endsWith('package.json')) all = true;
       continue;
@@ -41,6 +41,16 @@ export function plan(paths, full = false) {
     }
     if (/^raw\//.test(path)) { add('raw'); install = types = true; continue; }
     if (/^heic\//.test(path)) { add('heic', 'samples'); install = types = true; continue; }
+    if (/^responsive\/(index|base83|blurhash)(\.d)?\.m[jt]s$/.test(path)) {
+      add('responsive', 'react', 'vue', 'cloudflare', 'server-node');
+      install = types = true;
+      continue;
+    }
+    if (path === 'server/s3.mjs' || path === 'server/s3.d.mts') {
+      add('cloudflare', 'server-node');
+      install = types = true;
+      continue;
+    }
     if (/^node\//.test(path)) {
       add('node', 'gif', 'shared-preview', 'analysis', 'server-node', 'vite');
       install = types = site = true;
@@ -66,10 +76,16 @@ export function plan(paths, full = false) {
       ? file.split('/')[1] : file.slice(5, -9));
   });
   // Full image sweeps run once on PRs. Exercise the worker pool and Node bindings
-  // on both supported runtimes, and run every suite on both after merging.
+  // on both supported runtimes, and repeat the non-site suites after merging.
   const second = full ? files : files.filter(file =>
     /^(test\/(node|shared-preview|edge|release)|packages\/(server-node|vite)\/test\/.*)\.test\.mjs$/.test(file));
   return { nodes: second.length ? [24, 26] : [24], files, second, site, blood, rebuild, runtime, install, types, full };
+}
+
+export function localChanges(ref) {
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).split('\0').filter(Boolean);
+  return [...git('diff', '--name-only', '-z', '--no-renames', '--merge-base', ref, '--'),
+    ...git('ls-files', '--others', '--exclude-standard', '-z')];
 }
 
 if (import.meta.main) {
