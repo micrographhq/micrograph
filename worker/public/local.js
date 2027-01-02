@@ -14,18 +14,27 @@ async function initialize() {
 }
 ready().catch(() => {}); // before there is an image
 
-// Exercise downscaling and the selected encoder first. Yield before trying a second format.
+// Browsers run Wasm slowly until each function has been used a few times, and a progressive JPEG (every sample) is
+// decoded by different functions than a baseline one (most cameras). So rehearse both, over and over, in the chosen
+// format and another. At 256 px these shrink as far as a 4000 px image does at 512. Pauses let a real image go first,
+// and let the browser swap in the faster code.
+const ROUNDS = 6;
 let used = false;
 async function rehearse(format) {
   if (used) return;
-  const [{ [INTERNAL]: { measure } }, response] = await Promise.all([ready(), fetch('/engine/warm.jpg', { priority: 'low' })]);
-  if (!response.ok) return;
-  const input = new Uint8Array(await response.arrayBuffer());
-  if (used) return;
-  measure(input, { size: 512, format });
-  if (format === 'png') return;
-  await new Promise(resolve => setTimeout(resolve, 0));
-  if (!used) measure(input, { size: 512, format: format === 'jpeg' ? 'webp' : 'jpeg' });
+  const [{ [INTERNAL]: { measure } }, ...inputs] = await Promise.all([ready(), ...['/warm-progressive.jpg', '/engine/warm.jpg'].map(async (path) => {
+    const response = await fetch(path, { priority: 'low' });
+    if (!response.ok) throw new Error('Could not load ' + path);
+    return new Uint8Array(await response.arrayBuffer());
+  })]);
+  const formats = [format, format === 'jpeg' ? 'webp' : 'jpeg'];
+  for (let round = 0; round < ROUNDS; round++) {
+    for (const [i, input] of inputs.entries()) {
+      if (used) return;
+      measure(input, { size: 256, format: formats[(round + i) % 2] });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  }
 }
 
 self.onmessage = async ({ data: { warm, file, options } }) => {
