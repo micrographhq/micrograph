@@ -1,35 +1,35 @@
 # Thumbnail benchmarks
 
-These 50-image results were measured on 28 December 2026 on a 4-core Intel Xeon Linux server (2.8 GHz) with Node 22 and Sharp 0.35.6. The sample contains 50 distinct camera models, 6 to 24 MP, from the public [metadata-extractor image collection](https://github.com/drewnoakes/metadata-extractor-images). The original local corpus was unavailable; this run reconstructs the selection and records source file hashes in `bench/photo-corpus.json` in the repository.
+These 50-image results were measured on 2 January 2027 on a 4-core Intel Xeon Linux server (2.1 GHz) with Node 24 and Sharp 0.35.6. The sample contains 50 distinct camera models, 6 to 24 MP, from the public [metadata-extractor image collection](https://github.com/drewnoakes/metadata-extractor-images). Source file hashes are recorded in `bench/photo-corpus.json` in the repository.
 
-Resized to 2048 px, the native build is over 5x faster than Sharp with MozJPEG and uses over 85% less memory, at the same quality. Wasm, which is what `npm install` gives you, is 4x faster with 40% less memory. The native build is not on npm:
+Resized to 2048 px, the native build is over 5x faster than Sharp with MozJPEG and uses over 85% less memory, at the same quality. Wasm, which is what `npm install` gives you, is 4x faster with 60% less memory. The native build is not on npm:
 
 | Library | Mean per image | Peak memory | Mean JPEG | Mean score |
 | --- | --- | --- | --- | --- |
-| micrograph, native build | 86.1 ms | 7.6 MiB | 390.7 KB | 77.3 |
-| micrograph, Wasm | 119.6 ms | 37.8 MiB | 390.7 KB | 77.3 |
-| sharp | 186.6 ms | 62.3 MiB | 444.7 KB | 77.3 |
-| sharp, `mozjpeg: true` | 476.3 ms | 63.2 MiB | 386.6 KB | 77.2 |
-| wasm-vips | 321.5 ms | 138.3 MiB | 454.1 KB | 77.3 |
-| jSquash | 1,336 ms | 362.6 MiB | 418.0 KB | 78.1 |
+| micrograph, native build | 82.0 ms | 8.3 MiB | 390.7 KB | 77.3 |
+| micrograph, Wasm | 103.6 ms | 23.1 MiB | 390.7 KB | 77.3 |
+| sharp | 150.3 ms | 58.0 MiB | 444.7 KB | 77.3 |
+| sharp, `mozjpeg: true` | 416.0 ms | 58.9 MiB | 386.6 KB | 77.2 |
+| wasm-vips | 302.1 ms | 148.4 MiB | 454.1 KB | 77.3 |
+| jSquash | 1,155 ms | 364.5 MiB | 418.0 KB | 78.1 |
 
-Sharp with MozJPEG was set to quality 80. The others were adjusted for each image until their [SSIMULACRA2](https://github.com/cloudinary/ssimulacra2) score came within 0.25 points of it or passed it, and all 50 matched. Each library used one thread, and they took turns, for three timings of each image. Giving Sharp a thread for each core did not change its time. The lead over MozJPEG is smaller for smaller results: 3.1x native and 2.5x Wasm at 512 px.
+Sharp with MozJPEG was set to quality 80. The others were adjusted for each image until their [SSIMULACRA2](https://github.com/cloudinary/ssimulacra2) score came within 0.25 points of it or passed it, and all 50 matched. Those qualities were found on 28 December 2026 and reused, because every library still writes files of the same size. Each library used one thread, and they took turns, for three to five timings of each image. Giving Sharp a thread for each core did not change its time. The lead over MozJPEG is smaller for smaller results: 3.4x native and 2.3x Wasm at 512 px.
 
-Memory is how much a new Node process grows at its peak to load the library and resize one image. When one process resizes all 50 images, native grows 32 MiB, Wasm 74 MiB and Sharp with MozJPEG 254 MiB, or 216 MiB with the jemalloc allocator and 81 MiB when limited to one libuv thread and one memory pool.
+Memory is how much a new Node process grows at its peak to load the library and resize one image. When one process resizes all 50 images, native grows 40 MiB, Wasm 69 MiB and Sharp with MozJPEG 244 MiB, or 197 MiB with the jemalloc allocator and 101 MiB when limited to one libuv thread and one memory pool.
 
 Each image was also resized to fit within 512 × 512 at quality 80:
 
 | Library | Mean per image | Peak memory |
 | --- | --- | --- |
-| micrograph, native build | 31.7 ms | 2.3 MiB |
-| micrograph, Wasm | 39.2 ms | 28.8 MiB |
-| micrograph, Wasm, `margin: 200` | 52.8 ms | 28.5 MiB |
-| sharp (native, one thread) | 73.5 ms | 31.8 MiB |
-| sharp, `mozjpeg: true` | 96.1 ms | 31.7 MiB |
-| wasm-vips (one thread) | 125.4 ms | 126.7 MiB |
-| jSquash (Lanczos) | 540.7 ms | 226.6 MiB |
+| micrograph, native build | 30.5 ms | 2.9 MiB |
+| micrograph, Wasm | 39.5 ms | 17.9 MiB |
+| micrograph, Wasm, `margin: 200` | 55.4 ms | 17.8 MiB |
+| sharp (native, one thread) | 66.0 ms | 27.6 MiB |
+| sharp, `mozjpeg: true` | 87.2 ms | 27.6 MiB |
+| wasm-vips (one thread) | 120.4 ms | 134.8 MiB |
+| jSquash (Lanczos) | 493.2 ms | 229.7 MiB |
 
-At quality 80, the native and Wasm builds averaged 77.5 SSIMULACRA2 quality points and 37.3 KB, compared with 75.7 points and 39.1 KB for Sharp. At four concurrent workers, native Micrograph processed 113 images/s, Wasm 94 images/s and Sharp 46 images/s.
+At quality 80, the native and Wasm builds averaged 77.5 SSIMULACRA2 quality points and 37.3 KB, compared with 75.7 points and 39.1 KB for Sharp. At four concurrent workers, native Micrograph processed 108 images/s, Wasm 94 images/s and Sharp 53 images/s.
 
 JPEG files were also compared at equal quality. The encoder quality was adjusted for each of the 50 photos until it met the [SSIMULACRA2](https://github.com/cloudinary/ssimulacra2) score of Sharp's quality-80 output within 0.25 points or higher. All 50 photos matched.
 
