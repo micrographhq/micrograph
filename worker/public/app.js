@@ -170,8 +170,9 @@ function onCloud(file, options, cached) {
         return;
       }
       const timing = {};
+      let sending = 0; // depends on the visitor's connection, so it has its own line and stays out of the total
       if (headers != null) {
-        const sending = uploaded != null && uploaded <= headers ? uploaded - start : 0;
+        sending = uploaded != null && uploaded <= headers ? uploaded - start : 0;
         if (sending) timing.Upload = sending;
         // The Worker can time its own loading, but not the resize, so that stays with the trip there and back.
         const server = request.getResponseHeader('server-timing') || '';
@@ -201,7 +202,7 @@ function onCloud(file, options, cached) {
       }
       const memory = request.getResponseHeader('x-wasm-mb');
       if (memory) metrics['Wasm memory'] = Number(memory).toFixed(1) + ' MiB';
-      resolve({ blob, metrics, size: named ? Number(request.getResponseHeader('x-input-bytes')) : file.size, timing, total: end - start });
+      resolve({ blob, metrics, size: named ? Number(request.getResponseHeader('x-input-bytes')) : file.size, timing, total: end - start - sending });
     };
     const start = performance.now();
     request.send(named ? null : file);
