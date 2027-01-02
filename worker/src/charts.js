@@ -5,7 +5,6 @@ const NATIVE = 'Micrograph, native';
 const WASM = 'Micrograph, Wasm';
 const MOZJPEG = 'sharp, mozjpeg'; // its option for smaller files
 const COST = [['Time', 'ms'], ['Peak RSS growth', 'MiB']];
-const JPEG_COST = [['Time', 'ms'], ['Quality score', 'pts']];
 // Times are from bench/bench.mjs, at the per-image qualities bench/equal-quality.mjs found where a chart says the same
 // quality. Memory for one image is from bench/memory.mjs.
 const groups = [
@@ -29,7 +28,7 @@ const groups = [
   // From bench/long-server.sh, by way of bench/long-sum.mjs.
   {
     name: '5,000 different images on a small server',
-    about: 'Two images at a time on 2 CPUs and 2 GB of memory, with random crops, sizes and formats and nothing cached. Each library reads the files itself. Micrograph finishes 119 images a second in native and 84 in Wasm.',
+    about: 'Two images at a time on 2 CPUs and 2 GB of memory, with random crops, sizes and formats and nothing cached. Each library reads the files itself. Micrograph finishes all 5,000 images in 42 s natively and 59 s in Wasm, averaging 119 and 84 images a second, with peak memory of 262 and 185 MiB. Sharp takes 102 s at 810 MiB, or 146 s and 778 MiB with MozJPEG.',
     chart: timeline,
     tests: [
       {
@@ -48,7 +47,7 @@ const groups = [
   },
   {
     name: 'Everyday thumbnails at 512 px',
-    about: 'At quality setting 80, native is 2.2× as fast as default Sharp with 89% less peak memory growth, and Wasm is 1.7× as fast. At matched perceptual quality, both Micrograph builds produce 13% smaller JPEGs.',
+    about: 'At quality setting 80, native is 2.2× as fast as default Sharp with 89% less peak memory growth, and Wasm is 1.7× as fast. At matched perceptual quality, both Micrograph builds produce 13% smaller JPEGs than default Sharp.',
     tests: [
       {
         title: 'Time and memory at quality 80',
@@ -65,7 +64,7 @@ const groups = [
   },
   {
     name: '24-megapixel progressive JPEG, one photo',
-    about: 'On this 24 MP demo photo, native is 17× as fast as default Sharp with 96% less peak memory growth. Wasm is 12× as fast. Both use reduced-resolution JPEG decoding.',
+    about: 'On this 24 MP demo photo, native is 17× as fast as default Sharp with 96% less peak memory growth. Wasm is 12× as fast. Both Micrograph builds use reduced-resolution JPEG decoding.',
     tests: [
       {
         title: 'To 512 px JPEG',
@@ -81,7 +80,7 @@ const groups = [
   },
   {
     name: 'Fast WebP output, same single engine',
-    about: 'At matched perceptual quality, native is 2.5× as fast as Sharp and Wasm is 2× as fast at 2048 px. Micrograph’s WebP files average 7% larger.',
+    about: 'At matched perceptual quality at 2048 px, native is 2.5× as fast as default Sharp and Wasm is 2× as fast. Micrograph’s WebP files average 7% larger than default Sharp’s.',
     tests: [
       {
         title: '50 images at the same quality',
@@ -93,25 +92,6 @@ const groups = [
         title: 'The large image',
         note: '24 MP photo to 512 px, quality 80.',
         rows: [[NATIVE, 11.1, 3.8], [WASM, 16.1, 19.2], ['sharp', 149.7, 94.1], ['wasm-vips', 197.6, 188.7]],
-      },
-    ],
-  },
-  // From bench/jpeg.mjs, five bundled images.
-  {
-    name: 'Even faster on progressive JPEGs',
-    about: 'Five photos resized to 512 px at quality 80. On progressive JPEGs, Micrograph skips unused passes and runs 17× as fast as Sharp natively (12× in Wasm).',
-    tests: [
-      {
-        title: 'Baseline',
-        note: 'Baseline JPEG input.',
-        columns: JPEG_COST,
-        rows: [[NATIVE, 19.3, 73.5], [WASM, 25.4, 73.5], ['sharp', 38.2, 70.9], ['wasm-vips', 79.3, 72.7], ['jSquash', 535.9, 75]],
-      },
-      {
-        title: 'Progressive',
-        note: 'Progressive JPEG input.',
-        columns: JPEG_COST,
-        rows: [[NATIVE, 9.1, 73.5], [WASM, 12.9, 73.5], ['sharp', 157.8, 70.9], ['wasm-vips', 216.4, 72.7], ['jSquash', 662.4, 75]],
       },
     ],
   },

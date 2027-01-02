@@ -5,7 +5,7 @@ import { charts } from '../../../worker/src/charts.js';
 const jsonLd = {
   '@context': 'https://schema.org',
   '@type': 'TechArticle',
-  headline: 'Micrograph compared: 5x faster than Sharp with 85% less memory, at the same quality',
+  headline: 'Micrograph compared: native is 5x faster than Sharp with MozJPEG and uses 85% less memory, at the same quality',
   description: 'Across 50 camera JPEGs resized to 2048 px at matched perceptual quality, Micrograph native averaged 82 ms and 8.3 MiB of peak memory growth, compared with 416 ms and 58.9 MiB for Sharp with MozJPEG.',
   url: 'https://micrograph.dev/compare/',
   datePublished: '2026-12-27',
@@ -22,17 +22,17 @@ const jsonLd = {
   jsonLd={jsonLd}
 >
   <h1>5× faster than Sharp with 85% less memory, at the same quality</h1>
-  <p class="lead">Micrograph shrinks JPEGs as it decodes them. Across 50 camera photos resized to 2048 px on Linux at matched quality, native averages 82 ms and WebAssembly 104 ms (4× as fast as Sharp with MozJPEG). Powered by <a href="https://blood-lang.org">Blood</a>.</p>
+  <p class="lead">Micrograph shrinks JPEGs as it decodes them. Across 50 camera photos resized to 2048 px on Linux at matched quality, native averages 82 ms and 8.3 MiB, and WebAssembly 104 ms and 23.1 MiB—5× and 4× as fast as Sharp with MozJPEG (416 ms, 58.9 MiB). Powered by <a href="https://blood-lang.org">Blood</a>.</p>
   <p class="callout">Up to <strong>17× faster</strong> than Sharp on a 24 MP progressive JPEG resized to 512 px.</p>
   <div class="charts" set:html={charts} />
   <h2>How we measured the Linux benchmarks</h2>
-  <p>Sharp is the industry standard for general-purpose Node image processing; these charts only measure resizing. Recorded on 2 January 2027 on a 4-core Intel Xeon Linux server (2.1 GHz, Node 24, Sharp 0.35.6) across 50 camera JPEGs (6 to 24 MP from <a href="https://github.com/drewnoakes/metadata-extractor-images">metadata-extractor-images</a>, listed in <a href="/benchmark-corpus.json">the corpus manifest</a>), one thread per image with caches disabled. Single-photo tests use the 24 MP <a href="/examples/glasses.jpg">glasses demo JPEG</a>.</p>
-  <p class="note">For matched-quality charts, each image was tuned offline within 0.25 points of Sharp at quality 80 using our <a href="https://github.com/micrographhq/micrograph/blob/main/bench/ssimulacra2.mjs">SSIMULACRA2 implementation</a>. Memory is average peak process RSS growth in fresh Node processes (for all 50 images in one process: 40 MiB native, 69 MiB Wasm, 244 MiB Sharp with MozJPEG, or 197 MiB with jemalloc).</p>
-  <p class="note">The 5,000-image server test ran on the same day and server, limited to 2 CPUs and 2 GB (crops of the 50 photos: 72% JPEG, 15% WebP, 12% PNG, 2% GIF at quality 80; Micrograph reads via <a href="/docs/batches">{'{ path }'}</a>). With jemalloc, Sharp’s peak memory drops to 318 MiB, or 251 MiB with MozJPEG, against 186 MiB for Wasm.</p>
+  <p>Sharp is the industry standard for general-purpose Node image processing; these charts only measure resizing. Recorded on 2 January 2027 on a 4-core Intel Xeon Linux server (2.1 GHz, Node 24, Sharp 0.35.6) across 50 camera JPEGs (6 to 24 MP from <a href="https://github.com/drewnoakes/metadata-extractor-images">metadata-extractor-images</a>, listed in <a href="/benchmark-corpus.json">the corpus manifest</a>); each library used one thread, took turns, and ran with caches disabled. Single-photo tests use the 24 MP <a href="/examples/glasses.jpg">glasses demo JPEG</a>.</p>
+  <p class="note">For matched-quality charts, each image was tuned offline with our <a href="https://github.com/micrographhq/micrograph/blob/main/bench/ssimulacra2.mjs">SSIMULACRA2 implementation</a> until it came within 0.25 points of the reference at quality 80 or passed it. The 2048 px JPEG reference is Sharp with MozJPEG; the 512 px JPEG and WebP charts use default Sharp. Memory is average peak process RSS growth in fresh Node processes (for all 50 images in one process: 40 MiB native, 69 MiB Wasm, 244 MiB Sharp with MozJPEG, or 197 MiB with jemalloc).</p>
+  <p class="note">The 5,000-image server test ran on the same day and server, limited to 2 CPUs and 2 GB (crops of the 50 photos: 72% JPEG, 14% WebP, 12% PNG, 2% GIF at quality 80; Micrograph reads via <a href="/docs/batches">{'{ path }'}</a>). Peak memory is 262 MiB native and 185 MiB Wasm, against 810 MiB for Sharp and 778 MiB with MozJPEG; with jemalloc those become 237, 186, 318 and 251 MiB.</p>
   <p class="note">Micrograph’s engine is written in <a href="https://blood-lang.org">Blood</a>, which is pre-alpha. Expect the internals to evolve, while our JavaScript and package APIs stay as consistent as possible.</p>
   <h2 id="cloudflare">Full JPEG decodes on Cloudflare Workers</h2>
   <p class="callout">92.5 ms median · <strong>108.6 ms at p90</strong></p>
-  <p>On 1 January 2027, 176 of 240 requests to the Brisbane edge finished in under 100 ms. The times include the network round trip, resizing and the full download. Excluding the two cold starts, p90 still rounded to 108.6 ms.</p>
+  <p>On 1 January 2027, 176 of 240 requests to the Brisbane edge finished in under 100 ms. The times include the network round trip, resizing and the full download. Excluding the two cold starts, p90 still rounds to 108.6 ms.</p>
   <p>At JPEG qualities 89 and 90, p90 was 107.4 ms across 120 requests, up from <a href="https://github.com/micrographhq/micrograph/blob/main/worker/diagnostics.md#full-decode-p90-on-the-brisbane-edge">84.1 ms in an earlier run</a>. At qualities 90 and 91, it was 112.7 ms. End-to-end latency varies with network conditions and Worker placement.</p>
   <p class="note">We opened a new connection for each batch of 60 sequential requests. Each resize used the same 3.4 MB progressive JPEG at 940–1059 px on its longest side. The Worker could reuse the compressed original. A full-frame crop bypassed the decode cache, and every result was a cache miss. All outputs matched local WebAssembly byte for byte. <a href="https://github.com/micrographhq/micrograph/blob/main/worker/production-recheck.csv">View all 240 measurements</a>.</p>
   <script is:inline type="module" src="/timeline.js"></script>
