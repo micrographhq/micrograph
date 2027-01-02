@@ -123,3 +123,14 @@ test('the memory estimate includes the buffers copied for each write', async () 
     work.close();
   }
 });
+
+test('the demo warms up on a progressive JPEG, as its samples are, and shrinks it as far', async () => {
+  const read = async path => engine.inspect(new Uint8Array(await readFile(new URL('../worker/public/' + path, import.meta.url))));
+  const warm = await read('warm-progressive.jpg');
+  assert.equal(warm.progressive, true);
+  for (const name of ['glasses', 'redlight', 'lookout', 'railway', 'pachinko']) {
+    const sample = await read(`examples/${name}.jpg`);
+    assert.equal(sample.progressive, true, name);
+    assert.ok(Math.max(warm.width, warm.height) / 256 >= 8 && Math.max(sample.width, sample.height) / 512 >= 7.8, name);
+  }
+});

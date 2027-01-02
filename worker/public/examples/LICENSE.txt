@@ -6,3 +6,5 @@ lookout.jpg     by Natalya Letunova  https://unsplash.com/photos/gF8aHM445P4
 railway.jpg     by Florian Olivo     https://unsplash.com/photos/_F2HOc1Skk8
 pachinko.jpg    by james chan        https://unsplash.com/photos/jD0kMkVJpB4
 glasses.jpg     by Richard Jaimes    https://unsplash.com/photos/4B6-E8c7t9I
+
+../warm-progressive.jpg is a 2048 px progressive copy of glasses.jpg, which ../local.js warms the engine up with.
