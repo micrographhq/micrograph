@@ -54,8 +54,8 @@ const lines = [
   ['5× faster than Sharp', 86, 286, 30, '#ff3546'],
   ['with 85% less memory', 86, 322, 30, '#ff3546'],
   ['At the same quality, 2048 px JPEG', 86, 360, 20, '#b9b7b4'],
-  ['86 ms · 8 MiB, native', 86, 418, 22, '#f5f1eb'],
-  ['476 ms · 63 MiB, Sharp with MozJPEG', 86, 450, 22, '#aaa5a3'],
+  ['82 ms · 8 MiB, native', 86, 418, 22, '#f5f1eb'],
+  ['416 ms · 59 MiB, Sharp with MozJPEG', 86, 450, 22, '#aaa5a3'],
   ['micrograph.dev', 86, 537, 22, '#aaa5a3'],
 ];
 const paths = execFileSync('python3', ['-c', `
